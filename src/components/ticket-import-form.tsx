@@ -29,6 +29,9 @@ type ImportResult = {
     totalRows: number;
     skippedEmpty: number;
     skippedOutsideRange: number;
+    skippedExisting?: number;
+    needsConfirm?: number;
+    paymentsSynced?: number;
     created: number;
     updated: number;
     failed: number;
@@ -50,7 +53,10 @@ type ImportResult = {
     amount: number | null;
     currency: string | null;
     soldAt: string | null;
-    status: "READY" | "SKIPPED_EMPTY" | "SKIPPED_OUTSIDE_RANGE" | "ERROR";
+    paymentAmount?: number | null;
+    paymentDate?: string | null;
+    confirmKey?: string | null;
+    status: "READY" | "SKIPPED_EMPTY" | "SKIPPED_OUTSIDE_RANGE" | "EXISTS" | "NEEDS_CONFIRM" | "PAYMENT_SYNC" | "ERROR";
     message: string | null;
   }>;
   previewTruncated: boolean;
@@ -198,6 +204,7 @@ export function TicketImportForm({
   });
   const [status, setStatus] = useState<string>("Simulation recommandée avant import réel.");
   const [statusType, setStatusType] = useState<"idle" | "loading" | "success" | "error">("idle");
+  const [confirmedDuplicateKeys, setConfirmedDuplicateKeys] = useState<string[]>([]);
   const [result, setResult] = useState<ImportResult | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>(initialHistory);
   const [previewSignature, setPreviewSignature] = useState<string>("");
@@ -302,6 +309,10 @@ export function TicketImportForm({
     if (canReplacePeriod && form.replaceExistingPeriod) {
       payload.append("replaceExistingPeriod", "true");
     }
+    payload.append("syncPayments", "true");
+    if (confirmedDuplicateKeys.length > 0) {
+      payload.append("confirmDuplicateKeys", JSON.stringify(confirmedDuplicateKeys));
+    }
 
     const response = await fetch("/api/tickets/import", {
       method: "POST",
@@ -318,12 +329,24 @@ export function TicketImportForm({
     const nextResult = body?.data as ImportResult;
     setResult(nextResult);
     setStatusType("success");
-    setStatus(nextResult.dryRun ? "Simulation terminée. Vérifiez le résumé puis décochez pour importer réellement." : "Import terminé.");
+    const needsConfirm = nextResult.summary.needsConfirm ?? 0;
+    setStatus(
+      nextResult.dryRun
+        ? needsConfirm > 0
+          ? `Simulation terminée. ${needsConfirm} PNR déjà présents nécessitent une confirmation avant création supplémentaire.`
+          : "Simulation terminée. Vérifiez le résumé puis décochez pour importer réellement."
+        : `Import terminé. ${nextResult.summary.created} créé(s), ${nextResult.summary.paymentsSynced ?? 0} paiement(s) synchronisé(s).`,
+    );
 
     if (nextResult.dryRun) {
       setPreviewSignature(currentSignature);
+      const stillNeeded = nextResult.previewRows
+        .filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey)
+        .map((row) => row.confirmKey!) ;
+      setConfirmedDuplicateKeys((current) => current.filter((key) => stillNeeded.includes(key)));
     } else {
       setPreviewSignature("");
+      setConfirmedDuplicateKeys([]);
     }
 
     if (nextResult.historyEntry) {
@@ -618,9 +641,56 @@ export function TicketImportForm({
             <p>Lignes lues: {result.summary.totalRows}</p>
             <p>Créées: {result.summary.created}</p>
             <p>Échecs: {result.summary.failed}</p>
-            <p>Ignorées vide: {result.summary.skippedEmpty}</p>
+            <p>Déjà en système: {result.summary.skippedExisting ?? 0}</p>
+            <p>Paiements sync: {result.summary.paymentsSynced ?? 0}</p>
+            <p>À confirmer (PNR double): {result.summary.needsConfirm ?? 0}</p>
             <p>Ignorées hors période: {result.summary.skippedOutsideRange}</p>
           </div>
+          {(result.summary.needsConfirm ?? 0) > 0 ? (
+            <div className="rounded-md border border-amber-300/60 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
+              <p className="font-semibold">PNR déjà présents — confirmez les billets supplémentaires à créer</p>
+              <p className="mt-1">Cochez les lignes concernées, puis relancez la simulation puis l&apos;import.</p>
+              <div className="mt-2 max-h-48 space-y-1 overflow-auto">
+                {result.previewRows
+                  .filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey)
+                  .map((row) => {
+                    const key = row.confirmKey!;
+                    const checked = confirmedDuplicateKeys.includes(key);
+                    return (
+                      <label key={key} className="flex items-start gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(event) => {
+                            setConfirmedDuplicateKeys((current) => (
+                              event.target.checked
+                                ? [...current, key]
+                                : current.filter((value) => value !== key)
+                            ));
+                          }}
+                        />
+                        <span>
+                          {row.finalTicketNumber ?? row.sourceTicketNumber} — {row.customerName ?? "?"} — {row.amount?.toFixed(2) ?? "?"} {row.currency ?? "USD"}
+                          <span className="block text-black/55 dark:text-white/55">{row.message}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+              </div>
+              <button
+                type="button"
+                className="mt-2 rounded-md border border-amber-400/70 px-2 py-1 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                onClick={() => {
+                  const keys = result.previewRows
+                    .filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey)
+                    .map((row) => row.confirmKey!);
+                  setConfirmedDuplicateKeys(keys);
+                }}
+              >
+                Tout confirmer
+              </button>
+            </div>
+          ) : null}
           {result.previewRows.length > 0 ? (
             <div className="grid gap-2">
               <div className="flex items-center justify-between gap-2">
@@ -639,11 +709,11 @@ export function TicketImportForm({
                     <tr>
                       <th className="px-2 py-2 text-left">Feuille</th>
                       <th className="px-2 py-2 text-left">Ligne</th>
-                      <th className="px-2 py-2 text-left">PNR source</th>
-                      <th className="px-2 py-2 text-left">PNR final</th>
+                      <th className="px-2 py-2 text-left">PNR</th>
                       <th className="px-2 py-2 text-left">Client</th>
                       <th className="px-2 py-2 text-left">Compagnie</th>
                       <th className="px-2 py-2 text-left">Montant</th>
+                      <th className="px-2 py-2 text-left">Paiement</th>
                       <th className="px-2 py-2 text-left">Statut</th>
                       <th className="px-2 py-2 text-left">Détail</th>
                     </tr>
@@ -653,11 +723,15 @@ export function TicketImportForm({
                       <tr key={`${row.sheet}-${row.line}-${row.sourceTicketNumber ?? "vide"}`} className="border-t border-black/5 dark:border-white/10">
                         <td className="px-2 py-1.5">{row.sheet}</td>
                         <td className="px-2 py-1.5">{row.line}</td>
-                        <td className="px-2 py-1.5">{row.sourceTicketNumber ?? "—"}</td>
-                        <td className="px-2 py-1.5">{row.finalTicketNumber ?? "—"}</td>
+                        <td className="px-2 py-1.5">{row.finalTicketNumber ?? row.sourceTicketNumber ?? "—"}</td>
                         <td className="px-2 py-1.5">{row.customerName ?? "—"}</td>
                         <td className="px-2 py-1.5">{row.airlineName ?? "—"}</td>
                         <td className="px-2 py-1.5">{row.amount !== null ? `${row.amount.toFixed(2)} ${row.currency ?? "USD"}` : "—"}</td>
+                        <td className="px-2 py-1.5">
+                          {row.paymentAmount != null && row.paymentAmount > 0
+                            ? `${row.paymentAmount.toFixed(2)}${row.paymentDate ? ` (${row.paymentDate})` : ""}`
+                            : "—"}
+                        </td>
                         <td className="px-2 py-1.5">{row.status}</td>
                         <td className="px-2 py-1.5">{row.message ?? "—"}</td>
                       </tr>

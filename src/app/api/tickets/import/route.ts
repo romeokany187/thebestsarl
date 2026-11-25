@@ -87,6 +87,19 @@ export async function POST(request: NextRequest) {
     const defaultSellerEmailValue = formData.get("defaultSellerEmail");
     const dryRun = parseBoolean(formData.get("dryRun"));
     const replaceExistingPeriodRequested = parseBoolean(formData.get("replaceExistingPeriod")) || parseBoolean(formData.get("replaceMonth"));
+    const syncPayments = formData.get("syncPayments") == null ? true : parseBoolean(formData.get("syncPayments"));
+    const confirmDuplicateRaw = formData.get("confirmDuplicateKeys");
+    let confirmDuplicateKeys: string[] = [];
+    if (typeof confirmDuplicateRaw === "string" && confirmDuplicateRaw.trim()) {
+      try {
+        const parsed = JSON.parse(confirmDuplicateRaw);
+        if (Array.isArray(parsed)) {
+          confirmDuplicateKeys = parsed.map((value) => String(value)).filter(Boolean);
+        }
+      } catch {
+        confirmDuplicateKeys = confirmDuplicateRaw.split(",").map((value) => value.trim()).filter(Boolean);
+      }
+    }
 
     if (!(file instanceof File)) {
       return NextResponse.json({ error: "Le fichier Excel est requis." }, { status: 400 });
@@ -133,7 +146,9 @@ export async function POST(request: NextRequest) {
       endDate,
       replaceExistingPeriod: replaceExistingPeriodRequested,
       includePreview: true,
-      maxPreviewRows: 160,
+      maxPreviewRows: 800,
+      confirmDuplicateKeys,
+      syncPayments,
     });
 
     const resultStart = new Date(`${result.range.start}T00:00:00.000Z`);

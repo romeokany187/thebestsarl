@@ -40,6 +40,7 @@ const DETAIL_HEADERS = [
   "PAYANT",
   "Commission",
   "PAIEMENT",
+  "DATE DE PAIEMENT",
 ] as const;
 
 function parseSearchParams(url: URL): SearchParams {
@@ -119,6 +120,14 @@ function resolvePaymentCell(ticket: {
   return paymentStatusLabel(ticket.paymentStatus ?? balance.computedStatus);
 }
 
+function resolveLatestPaymentDate(ticket: { payments: Array<{ paidAt?: Date | string | null }> }): Date | null {
+  const dates = (ticket.payments ?? [])
+    .map((payment) => (payment.paidAt ? new Date(payment.paidAt) : null))
+    .filter((value): value is Date => Boolean(value && !Number.isNaN(value.getTime())));
+  if (dates.length === 0) return null;
+  return dates.reduce((latest, current) => (current.getTime() > latest.getTime() ? current : latest));
+}
+
 function configureDetailSheet(sheet: ExcelJS.Worksheet, title: string, logoId: number | null) {
   sheet.properties.defaultRowHeight = 22;
   sheet.columns = [
@@ -132,6 +141,7 @@ function configureDetailSheet(sheet: ExcelJS.Worksheet, title: string, logoId: n
     { width: 12 },
     { width: 16 },
     { width: 12 },
+    { width: 14 },
     { width: 14 },
   ];
 
@@ -161,6 +171,7 @@ function fillDetailSheet(sheet: ExcelJS.Worksheet, tickets: any[], commissionOf:
     const commission = commissionOf(ticket);
     const soldAt = ticket.soldAt instanceof Date ? ticket.soldAt : new Date(ticket.soldAt);
     const paymentValue = resolvePaymentCell(ticket);
+    const paymentDate = resolveLatestPaymentDate(ticket);
 
     row.values = [
       index + 1,
@@ -174,6 +185,7 @@ function fillDetailSheet(sheet: ExcelJS.Worksheet, tickets: any[], commissionOf:
       ticket.payerName ?? "-",
       commission || "",
       paymentValue,
+      paymentDate ?? "",
     ];
 
     for (let col = 1; col <= colCount; col += 1) {
@@ -185,6 +197,9 @@ function fillDetailSheet(sheet: ExcelJS.Worksheet, tickets: any[], commissionOf:
     row.getCell(10).numFmt = "$ #,##0.00";
     if (typeof paymentValue === "number") {
       row.getCell(11).numFmt = "$ #,##0.00";
+    }
+    if (paymentDate) {
+      row.getCell(12).numFmt = "dd/mm/yyyy";
     }
   });
 
@@ -237,6 +252,7 @@ export async function GET(request: NextRequest) {
           amountUsd: true,
           amountCdf: true,
           fxRateUsdToCdf: true,
+          paidAt: true,
         },
         orderBy: { paidAt: "asc" },
       },
