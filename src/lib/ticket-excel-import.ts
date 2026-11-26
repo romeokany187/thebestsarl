@@ -1501,7 +1501,13 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           let paymentMessage = "Billet déjà présent en système.";
           let status: TicketWorkbookImportPreviewRow["status"] = "EXISTS";
 
-          if (syncPayments && excelPaymentAmount && excelPaymentAmount > 0) {
+          // Paiement : uniquement si le billet système n'est pas déjà PAID et que l'Excel a un montant PAIEMENT.
+          if (
+            syncPayments
+            && excelPaymentAmount
+            && excelPaymentAmount > 0
+            && matchedExisting.paymentStatus !== PaymentStatus.PAID
+          ) {
             const sync = await syncTicketPaymentFromBilletterie({
               ticketId: matchedExisting.id,
               ticketNumber: matchedExisting.ticketNumber,

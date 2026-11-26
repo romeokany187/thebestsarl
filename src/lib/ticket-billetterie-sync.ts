@@ -81,6 +81,11 @@ export async function syncTicketPaymentFromBilletterie(
     return { action: "NONE", delta: 0, message: "Billet introuvable." };
   }
 
+  // On ne touche que les billets non payés / partiels ; un billet déjà PAID est laissé intact.
+  if (ticket.paymentStatus === PaymentStatus.PAID) {
+    return { action: "NONE", delta: 0, message: "Billet déjà payé en système — aucun paiement ajouté." };
+  }
+
   const balance = buildTicketReceivableBalance(ticket as TicketSaleForBalance);
   const delta = Number((input.excelPaidAmount - balance.paidAmount).toFixed(2));
   if (delta <= 0.01) {

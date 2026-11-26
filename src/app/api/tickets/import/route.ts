@@ -4,6 +4,8 @@ import { canImportTicketWorkbook } from "@/lib/assignment";
 import { type ImportPeriodMode, importTicketWorkbookFromBuffer, listTicketWorkbookImportHistory, recordTicketWorkbookImportLog } from "@/lib/ticket-excel-import";
 
 export const runtime = "nodejs";
+/** Import quotidien BILLETTERIE (milliers de lignes) : laisser le temps au serveur. */
+export const maxDuration = 800;
 
 const allowedMimeTypes = new Set([
   "application/vnd.ms-excel",

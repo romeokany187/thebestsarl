@@ -301,7 +301,11 @@ export function TicketImportForm({
     }
 
     setStatusType("loading");
-    setStatus(form.dryRun ? "Simulation en cours..." : "Import en cours...");
+    setStatus(
+      form.dryRun
+        ? "Simulation en cours… analyse du fichier et des billets (peut prendre plusieurs minutes)."
+        : "Import en cours… création des PNR manquants et sync des paiements non payés (patience, ne fermez pas la page).",
+    );
 
     const payload = new FormData();
     payload.append("file", form.file);
@@ -637,10 +641,29 @@ export function TicketImportForm({
       ) : null}
 
       <div className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
-        Mode import sécurisé : les billets déjà en système sont <span className="font-semibold">conservés</span>.
-        Seuls les PNR absents sont ajoutés (éventuellement <span className="font-semibold">PNR-1</span> si confirmé).
-        Aucune suppression / remplacement n&apos;est possible depuis cet écran.
+        <p>
+          Mode import sécurisé (quotidien) : les billets déjà en système sont <span className="font-semibold">conservés</span>.
+          Seuls les PNR absents sont ajoutés (éventuellement <span className="font-semibold">PNR-1</span> si confirmé).
+        </p>
+        <p className="mt-1">
+          Paiements : pour un billet <span className="font-semibold">non payé / partiel</span> en système, si la colonne
+          {" "}<span className="font-semibold">PAIEMENT</span> (+ date) du fichier indique un encaissement, le système crée le paiement manquant.
+          Un billet déjà <span className="font-semibold">payé</span> n&apos;est pas retouché.
+        </p>
       </div>
+
+      {statusType === "loading" ? (
+        <div className="flex items-center gap-3 rounded-lg border border-sky-300/60 bg-sky-50 px-4 py-3 text-sm text-sky-950 dark:border-sky-500/40 dark:bg-sky-950/30 dark:text-sky-100">
+          <span
+            className="inline-block h-6 w-6 shrink-0 animate-spin rounded-full border-2 border-sky-600 border-t-transparent dark:border-sky-300 dark:border-t-transparent"
+            aria-hidden
+          />
+          <span>
+            Traitement long en cours — ne fermez pas cet onglet. Le fichier est analysé ligne par ligne
+            (nouveaux billets + paiements manquants).
+          </span>
+        </div>
+      ) : null}
 
       {canReplacePeriod ? (
         <>
@@ -703,7 +726,12 @@ export function TicketImportForm({
         disabled={statusType === "loading" || restoreLoading || !form.file || (!form.dryRun && !previewValidated)}
         className="rounded-md bg-black px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 dark:bg-white dark:text-black"
       >
-        {statusType === "loading" ? "Traitement..." : form.dryRun ? "Lancer la simulation" : "Importer le fichier"}
+        {statusType === "loading" ? (
+          <span className="inline-flex items-center gap-2">
+            <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent dark:border-black dark:border-t-transparent" />
+            Traitement en cours…
+          </span>
+        ) : form.dryRun ? "Lancer la simulation" : "Importer le fichier"}
       </button>
 
       <div className={`rounded-md px-3 py-2 text-sm ${statusType === "error" ? "bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-200" : statusType === "success" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200" : "bg-black/5 text-black/70 dark:bg-white/10 dark:text-white/70"}`}>
