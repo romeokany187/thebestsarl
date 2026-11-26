@@ -11,6 +11,8 @@ import {
 } from "@/lib/airline-deposit";
 import {
   loadExistingTicketsByPnr,
+  allocateIncrementedPnr,
+  basePnrKey,
   pickExistingTicketForOccurrence,
   syncTicketPaymentFromBilletterie,
 } from "@/lib/ticket-billetterie-sync";
@@ -1092,6 +1094,8 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
   const pnrFingerprints = new Map<string, Set<string>>();
   const filePnrOccurrence = new Map<string, number>();
   const usedExistingTicketIds = new Set<string>();
+  const reservedIncrementedPnrs = new Set<string>();
+  const needsConfirmPreviewReserved = new Set<string>();
   const previewRows: TicketWorkbookImportPreviewRow[] = [];
   let previewTruncated = false;
 
@@ -1182,6 +1186,9 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
     prisma.ticketSale.groupBy({ by: ["airlineId"], _sum: { amount: true } }),
     buildAirlineDepositAccountSummaries(prisma),
   ]);
+  const initialPnrCounts = new Map<string, number>(
+    Array.from(existingByPnr.entries()).map(([key, list]) => [key, list.length]),
+  );
 
   const ticketCountByAirlineId = new Map(ticketCounts.map((entry) => [entry.airlineId, entry._count._all]));
   const consumedAmountByAirlineId = new Map(consumedByAirline.map((entry) => [entry.airlineId, entry._sum.amount ?? 0]));
@@ -1414,7 +1421,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
         const sellerName = asString(pickValue(row, ["sellerName", "commercial", "vendeur", "agent", "nom de l agent", "nom de l'agent", "emeteur", "emetteur", "emetteur/emitteur", "emitteur", "emeteur/bureau", "emetteur/bureau"]));
         const seller = await resolveSeller({ sellerEmail, sellerName });
 
-        const pnrKey = resolvedTicketNumber.trim().toUpperCase();
+        const pnrKey = basePnrKey(resolvedTicketNumber);
         const occurrence = (filePnrOccurrence.get(pnrKey) ?? 0) + 1;
         filePnrOccurrence.set(pnrKey, occurrence);
         const existingForPnr = existingByPnr.get(pnrKey) ?? [];
@@ -1472,16 +1479,29 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           continue;
         }
 
-        // Occurrence fichier > billets système : confirmation requise pour créer un billet supplémentaire.
+        // Occurrence fichier > billets système : confirmation si la personne a déjà un billet en base.
         const confirmKey = `${sheetName}:${line}`;
-        if (existingForPnr.length > 0 && !confirmDuplicateKeys.has(confirmKey)) {
+        const initialCount = initialPnrCounts.get(pnrKey) ?? 0;
+        const isExtraBeyondSystem = occurrence > initialCount;
+        const willIncrementPnr = isExtraBeyondSystem && (initialCount > 0 || occurrence > 1);
+        const proposedExtraPnr = willIncrementPnr
+          ? allocateIncrementedPnr(
+            pnrKey,
+            existingForPnr,
+            new Set([...reservedIncrementedPnrs, ...needsConfirmPreviewReserved]),
+          )
+          : pnrKey;
+
+        if (isExtraBeyondSystem && initialCount > 0 && !confirmDuplicateKeys.has(confirmKey)) {
+          // Numérotation preview seule (ne bloque pas les créations confirmées du même run).
+          needsConfirmPreviewReserved.add(proposedExtraPnr);
           summary.needsConfirm += 1;
           if (includePreview) {
             const stored = pushPreviewRow(previewRows, {
               sheet: sheetName,
               line,
               sourceTicketNumber: ticketNumber,
-              finalTicketNumber: resolvedTicketNumber,
+              finalTicketNumber: proposedExtraPnr,
               customerName,
               sellerName: seller.name ?? sellerName,
               airlineName: asString(pickValue(row, ["airlineName", "compagnie", "airline"])),
@@ -1493,7 +1513,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
               paymentDate: excelPaymentAt?.toISOString().slice(0, 10) ?? null,
               confirmKey,
               status: "NEEDS_CONFIRM",
-              message: `PNR ${resolvedTicketNumber} déjà présent (${existingForPnr.length} en système, occurrence n°${occurrence} dans le fichier). Confirmez pour enregistrer un billet supplémentaire.`,
+              message: `PNR ${pnrKey} déjà présent (${initialCount} en système, occurrence n°${occurrence} dans le fichier). Confirmez pour enregistrer un billet supplémentaire sous ${proposedExtraPnr}.`,
             }, maxPreviewRows);
             if (!stored) previewTruncated = true;
           }
@@ -1532,15 +1552,17 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           airline.id,
           soldAt.toISOString().slice(0, 10),
         ].join("|");
-        const knownFingerprints = pnrFingerprints.get(resolvedTicketNumber) ?? new Set<string>();
+        const knownFingerprints = pnrFingerprints.get(pnrKey) ?? new Set<string>();
         if (knownFingerprints.has(fingerprint)) {
-          throw new Error(`Doublon détecté dans le fichier importé pour le PNR ${resolvedTicketNumber}.`);
+          throw new Error(`Doublon détecté dans le fichier importé pour le PNR ${pnrKey}.`);
         }
         knownFingerprints.add(fingerprint);
-        pnrFingerprints.set(resolvedTicketNumber, knownFingerprints);
+        pnrFingerprints.set(pnrKey, knownFingerprints);
 
-        const normalizedTicketNumber = resolvedTicketNumber;
-        pnrSequence.set(normalizedTicketNumber, (pnrSequence.get(normalizedTicketNumber) ?? 0) + 1);
+        const normalizedTicketNumber = willIncrementPnr
+          ? allocateIncrementedPnr(pnrKey, existingForPnr, reservedIncrementedPnrs)
+          : pnrKey;
+        pnrSequence.set(pnrKey, (pnrSequence.get(pnrKey) ?? 0) + 1);
 
         const travelClass = parseTravelClass(pickValue(row, ["travelClass", "classe", "class"]));
         const activeRule = pickCommissionRule(airline.commissionRules, route, travelClass) ?? null;
@@ -1701,7 +1723,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
             status: paymentSyncMessage?.startsWith("Paiement") ? "PAYMENT_SYNC" : "READY",
             message: [
               dryRun ? "Prêt à importer." : "Importé.",
-              existingForPnr.length > 0 ? `(billet supplémentaire confirmé pour PNR ${normalizedTicketNumber})` : null,
+              willIncrementPnr ? `(billet supplémentaire: ${pnrKey} → ${normalizedTicketNumber})` : null,
               paymentSyncMessage,
             ].filter(Boolean).join(" "),
           }, maxPreviewRows);

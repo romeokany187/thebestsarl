@@ -165,6 +165,39 @@ export type ExistingTicketForImport = {
   paidAmount: number;
 };
 
+/** ABC-1 / ABC-2 → ABC (suffixe d'incrément import). */
+export function basePnrKey(ticketNumber: string): string {
+  const key = ticketNumber.trim().toUpperCase();
+  const match = key.match(/^(.*)-(\d+)$/);
+  return match?.[1] ? match[1] : key;
+}
+
+/**
+ * Prochain numéro pour un billet supplémentaire : PNR-1, PNR-2, …
+ * (le premier billet garde le PNR brut).
+ */
+export function allocateIncrementedPnr(
+  basePnr: string,
+  existingForBase: ExistingTicketForImport[],
+  reservedNumbers: Set<string>,
+): string {
+  const base = basePnr.trim().toUpperCase();
+  const used = new Set<string>(
+    existingForBase.map((ticket) => ticket.ticketNumber.trim().toUpperCase()),
+  );
+  for (const value of reservedNumbers) {
+    used.add(value.trim().toUpperCase());
+  }
+
+  let n = 1;
+  while (used.has(`${base}-${n}`)) {
+    n += 1;
+  }
+  const next = `${base}-${n}`;
+  reservedNumbers.add(next);
+  return next;
+}
+
 export async function loadExistingTicketsByPnr(): Promise<Map<string, ExistingTicketForImport[]>> {
   const tickets = await prisma.ticketSale.findMany({
     select: {
@@ -181,7 +214,7 @@ export async function loadExistingTicketsByPnr(): Promise<Map<string, ExistingTi
 
   const map = new Map<string, ExistingTicketForImport[]>();
   for (const ticket of tickets) {
-    const key = ticket.ticketNumber.trim().toUpperCase();
+    const key = basePnrKey(ticket.ticketNumber);
     const paidAmount = buildTicketReceivableBalance(ticket as TicketSaleForBalance).paidAmount;
     const list = map.get(key) ?? [];
     list.push({
@@ -195,6 +228,20 @@ export async function loadExistingTicketsByPnr(): Promise<Map<string, ExistingTi
     });
     map.set(key, list);
   }
+
+  for (const list of map.values()) {
+    list.sort((a, b) => {
+      const aKey = a.ticketNumber.trim().toUpperCase();
+      const bKey = b.ticketNumber.trim().toUpperCase();
+      const aBase = basePnrKey(a.ticketNumber);
+      const bBase = basePnrKey(b.ticketNumber);
+      const aSuffix = aKey === aBase ? 0 : Number(aKey.slice(aBase.length + 1)) || 0;
+      const bSuffix = bKey === bBase ? 0 : Number(bKey.slice(bBase.length + 1)) || 0;
+      if (aSuffix !== bSuffix) return aSuffix - bSuffix;
+      return a.soldAt.getTime() - b.soldAt.getTime();
+    });
+  }
+
   return map;
 }
 
