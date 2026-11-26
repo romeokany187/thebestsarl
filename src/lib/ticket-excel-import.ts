@@ -489,6 +489,42 @@ function buildRange(options: Pick<TicketWorkbookImportOptions, "periodMode" | "y
   return finalizeRange(periodMode, start, endOfMonth, options.year);
 }
 
+function addReplacementDayWindow(
+  windowsByDay: Map<string, { start: Date; end: Date }>,
+  date: Date,
+  range: { start: Date; end: Date },
+) {
+  const dayStart = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), 0, 0, 0, 0));
+  const dayEnd = withUtcDayEnd(dayStart);
+  if (dayEnd < range.start || dayStart > range.end) {
+    return;
+  }
+  windowsByDay.set(dayStart.toISOString().slice(0, 10), { start: dayStart, end: dayEnd });
+}
+
+/** Dates de vente/émission lues dans les lignes (fichier type BILLETTERIE, une feuille multi-dates). */
+function collectSoldDatesFromDetailedSheet(sheet: XLSX.WorkSheet): Date[] {
+  const rows = toRowsFromMatrix(sheet);
+  const dates: Date[] = [];
+  for (const row of rows) {
+    const soldAtRaw = pickValue(row, [
+      "soldAt",
+      "date vente",
+      "sale date",
+      "date",
+      "date d emision",
+      "date d emission",
+      "date emission",
+      "date d'emision",
+      "date d'emission",
+    ]);
+    const travelDateRaw = pickValue(row, ["travelDate", "date voyage", "departure date", "date depart", "date de vol"]);
+    const soldAt = asDate(soldAtRaw) ?? asDate(travelDateRaw);
+    if (soldAt) dates.push(soldAt);
+  }
+  return dates;
+}
+
 function buildDetectedReplacementWindows(
   workbook: XLSX.WorkBook,
   sheetNames: string[],
@@ -503,18 +539,15 @@ function buildDetectedReplacementWindows(
     }
 
     const sheetDate = parseSheetDateFromName(sheetName, range.anchorYear);
-    if (!sheetDate) {
+    if (sheetDate) {
+      addReplacementDayWindow(windowsByDay, sheetDate, range);
       continue;
     }
 
-    const dayStart = new Date(Date.UTC(sheetDate.getUTCFullYear(), sheetDate.getUTCMonth(), sheetDate.getUTCDate(), 0, 0, 0, 0));
-    const dayEnd = withUtcDayEnd(dayStart);
-
-    if (dayEnd < range.start || dayStart > range.end) {
-      continue;
+    // Feuille non journalière (ex. BILLETTERIE) : dates prises dans les lignes.
+    for (const rowDate of collectSoldDatesFromDetailedSheet(sheet)) {
+      addReplacementDayWindow(windowsByDay, rowDate, range);
     }
-
-    windowsByDay.set(dayStart.toISOString().slice(0, 10), { start: dayStart, end: dayEnd });
   }
 
   return Array.from(windowsByDay.values()).sort((a, b) => a.start.getTime() - b.start.getTime());
@@ -1004,7 +1037,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
   }
 
   if (replaceExistingPeriod && replacementWindows.length === 0) {
-    throw new Error("Aucune feuille journalière datée n'a été détectée dans ce fichier. Le remplacement ciblé a été annulé pour protéger les données existantes.");
+    throw new Error("Aucune date de vente/émission détectée dans la période choisie (ni feuille journalière, ni dates dans les lignes). Le remplacement ciblé a été annulé pour protéger les données existantes.");
   }
 
   const [users, teams, airlines] = await Promise.all([

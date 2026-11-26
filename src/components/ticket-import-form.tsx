@@ -608,11 +608,11 @@ export function TicketImportForm({
               className="mt-0.5"
               disabled={form.dryRun}
             />
-            <span>Remplacer les ventes déjà enregistrées pour les dates détectées dans les feuilles du fichier avant réimport.</span>
+            <span>Remplacer les ventes déjà enregistrées pour les dates détectées dans le fichier avant réimport (feuilles journalières ou dates dans les lignes, ex. BILLETTERIE).</span>
           </label>
 
           <div className="rounded-md bg-amber-100 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
-            Une date absente du fichier (par exemple <span className="font-semibold">07.04</span>) ne supprime plus les billets déjà encodés ce jour-là.
+            Une date absente du fichier (par exemple <span className="font-semibold">07.04</span>) ne supprime plus les billets déjà encodés ce jour-là. Pour un import BILLETTERIE complémentaire (PNR manquants + sync paiements), laissez cette case décochée.
           </div>
 
           <div className="grid gap-2 sm:grid-cols-[minmax(0,220px)_1fr] sm:items-end">
