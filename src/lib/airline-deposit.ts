@@ -471,6 +471,13 @@ export async function recordAirlineDepositMovement(
     ticketSoldAt?: Date | null;
     createdById?: string | null;
     createdAt?: Date;
+    /**
+     * Import bulk : évite de rescanner tous les billets/mouvements à chaque ligne
+     * (sinon timeout transaction 5s).
+     */
+    skipEligibleTicketSync?: boolean;
+    /** Solde déjà connu (évite un findMany complet du journal dépôt). */
+    knownBalanceBefore?: number | null;
   },
 ) {
   const account = getAirlineDepositAccountByKey(input.accountKey);
@@ -516,12 +523,16 @@ export async function recordAirlineDepositMovement(
     }
   }
 
-  await syncEligibleTicketDepositMovements(movementSupportClient, {
-    excludeTicketSaleId: isBaseTicketDebit ? input.ticketSaleId ?? null : null,
-  });
+  if (!input.skipEligibleTicketSync) {
+    await syncEligibleTicketDepositMovements(movementSupportClient, {
+      excludeTicketSaleId: isBaseTicketDebit ? input.ticketSaleId ?? null : null,
+    });
+  }
 
   const effectiveCreatedAt = input.createdAt ?? new Date();
-  const balanceBefore = await getAirlineDepositBalance(client, account.key);
+  const balanceBefore = typeof input.knownBalanceBefore === "number" && Number.isFinite(input.knownBalanceBefore)
+    ? input.knownBalanceBefore
+    : await getAirlineDepositBalance(client, account.key);
 
   const balanceAfter = balanceBefore + movementSignedAmount(input.movementType, amount);
 

@@ -146,7 +146,7 @@ export async function syncTicketPaymentFromBilletterie(
       where: { id: ticket.id },
       data: { paymentStatus: computePaymentStatus(totalDue, nextPaid) },
     });
-  });
+  }, { timeout: 30_000, maxWait: 10_000 });
 
   return {
     action: "SYNC",

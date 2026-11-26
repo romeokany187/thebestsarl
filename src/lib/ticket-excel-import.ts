@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import {
   buildAirlineDepositAccountSummaries,
   getAirlineDepositAccountByAirlineCode,
+  getAirlineDepositBalance,
   recordAirlineDepositMovement,
 } from "@/lib/airline-deposit";
 import {
@@ -1185,35 +1186,55 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
     const ticketIds = existingPeriodTickets.map((ticket) => ticket.id);
 
     if (!dryRun && ticketIds.length > 0) {
-      await prisma.$transaction(async (tx) => {
-        for (const ticket of existingPeriodTickets) {
-          const depositAccount = getAirlineDepositAccountByAirlineCode(ticket.airline.code);
-          if (!depositAccount) {
-            continue;
-          }
+      const depositBalanceBeforeReplace = new Map<string, number>();
+      const accountKeys = new Set(
+        existingPeriodTickets
+          .map((ticket) => getAirlineDepositAccountByAirlineCode(ticket.airline.code)?.key)
+          .filter((key): key is string => Boolean(key)),
+      );
+      for (const accountKey of accountKeys) {
+        depositBalanceBeforeReplace.set(accountKey, await getAirlineDepositBalance(prisma, accountKey));
+      }
 
-          const depositCreditAmount = getTicketDepositDebitAmount({
-            ...ticket,
-            airline: { code: ticket.airline.code },
-          });
+      const REPLACE_CHUNK_SIZE = 40;
+      for (let offset = 0; offset < existingPeriodTickets.length; offset += REPLACE_CHUNK_SIZE) {
+        const chunk = existingPeriodTickets.slice(offset, offset + REPLACE_CHUNK_SIZE);
+        const chunkIds = chunk.map((ticket) => ticket.id);
 
-          if (depositCreditAmount > 0) {
-            await recordAirlineDepositMovement(tx, {
-              accountKey: depositAccount.key,
-              movementType: "CREDIT",
-              amount: depositCreditAmount,
-              reference: `REMIMPORT ${ticket.ticketNumber}`,
-              description: `Restitution suite remplacement import - ${ticket.airline.name}`,
-              airlineId: ticket.airlineId,
-              ticketSaleId: ticket.id,
-              ticketSoldAt: ticket.soldAt,
+        await prisma.$transaction(async (tx) => {
+          for (const ticket of chunk) {
+            const depositAccount = getAirlineDepositAccountByAirlineCode(ticket.airline.code);
+            if (!depositAccount) {
+              continue;
+            }
+
+            const depositCreditAmount = getTicketDepositDebitAmount({
+              ...ticket,
+              airline: { code: ticket.airline.code },
             });
-          }
-        }
 
-        await tx.payment.deleteMany({ where: { ticketId: { in: ticketIds } } });
-        await tx.ticketSale.deleteMany({ where: { id: { in: ticketIds } } });
-      });
+            if (depositCreditAmount > 0) {
+              const knownBalance = depositBalanceBeforeReplace.get(depositAccount.key) ?? 0;
+              await recordAirlineDepositMovement(tx, {
+                accountKey: depositAccount.key,
+                movementType: "CREDIT",
+                amount: depositCreditAmount,
+                reference: `REMIMPORT ${ticket.ticketNumber}`,
+                description: `Restitution suite remplacement import - ${ticket.airline.name}`,
+                airlineId: ticket.airlineId,
+                ticketSaleId: ticket.id,
+                ticketSoldAt: ticket.soldAt,
+                skipEligibleTicketSync: true,
+                knownBalanceBefore: knownBalance,
+              });
+              depositBalanceBeforeReplace.set(depositAccount.key, knownBalance + depositCreditAmount);
+            }
+          }
+
+          await tx.payment.deleteMany({ where: { ticketId: { in: chunkIds } } });
+          await tx.ticketSale.deleteMany({ where: { id: { in: chunkIds } } });
+        }, { timeout: 120_000, maxWait: 20_000 });
+      }
     }
   }
 
@@ -1707,6 +1728,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
             createdTicketId = createdTicket.id;
 
             if (depositAccount && depositDebitAmount > 0) {
+              const knownBalance = depositBalanceByAccountKey.get(depositAccount.key) ?? 0;
               await recordAirlineDepositMovement(tx, {
                 accountKey: depositAccount.key,
                 movementType: "DEBIT",
@@ -1717,10 +1739,12 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
                 ticketSaleId: createdTicket.id,
                 ticketSoldAt: soldAt,
                 createdAt: soldAt,
+                skipEligibleTicketSync: true,
+                knownBalanceBefore: knownBalance,
               });
-              depositBalanceByAccountKey.set(depositAccount.key, (depositBalanceByAccountKey.get(depositAccount.key) ?? 0) - depositDebitAmount);
+              depositBalanceByAccountKey.set(depositAccount.key, knownBalance - depositDebitAmount);
             }
-          });
+          }, { timeout: 60_000, maxWait: 20_000 });
           summary.created += 1;
 
           if (createdTicketId && syncPayments && excelPaymentAmount && excelPaymentAmount > 0) {
