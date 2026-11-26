@@ -1029,10 +1029,8 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
     billetterieSheet
     && sheetNames.some((name) => normalizeHeader(name) === "billetterie"),
   );
-  // BILLETTERIE = complément uniquement (jamais remplacer / recalculer les billets déjà en système).
-  const replaceExistingPeriod = isBilletterieStyleImport
-    ? false
-    : (options.replaceExistingPeriod ?? false);
+  // Import = complément uniquement : on n'efface jamais les billets déjà en système.
+  const replaceExistingPeriod = false;
   const importBatchId = `BILLETTERIE-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}`;
   const hasDetailedTicketSheets = workbook.SheetNames.some((name) => {
     const sheet = workbook.Sheets[name];

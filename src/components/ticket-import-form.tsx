@@ -328,9 +328,8 @@ export function TicketImportForm({
     if (form.defaultSellerEmail.trim()) {
       payload.append("defaultSellerEmail", form.defaultSellerEmail.trim());
     }
-    if (canReplacePeriod && form.replaceExistingPeriod) {
-      payload.append("replaceExistingPeriod", "true");
-    }
+    // Remplacement désactivé : l'import n'efface jamais les billets existants.
+    payload.append("replaceExistingPeriod", "false");
     payload.append("syncPayments", "true");
     if (confirmedDuplicateKeys.length > 0) {
       payload.append("confirmDuplicateKeys", JSON.stringify(confirmedDuplicateKeys));
@@ -637,23 +636,14 @@ export function TicketImportForm({
         </div>
       ) : null}
 
+      <div className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+        Mode import sécurisé : les billets déjà en système sont <span className="font-semibold">conservés</span>.
+        Seuls les PNR absents sont ajoutés (éventuellement <span className="font-semibold">PNR-1</span> si confirmé).
+        Aucune suppression / remplacement n&apos;est possible depuis cet écran.
+      </div>
+
       {canReplacePeriod ? (
         <>
-          <label className="flex items-start gap-2 text-sm">
-            <input
-              type="checkbox"
-              checked={form.replaceExistingPeriod}
-              onChange={(event) => update("replaceExistingPeriod", event.target.checked)}
-              className="mt-0.5"
-              disabled={form.dryRun}
-            />
-            <span>Remplacer les ventes déjà enregistrées pour les dates détectées (feuilles journalières uniquement). Ignoré automatiquement pour BILLETTERIE.</span>
-          </label>
-
-          <div className="rounded-md bg-amber-100 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
-            BILLETTERIE : seuls les PNR absents sont créés ; les billets déjà présents sont sautés (paiement sync éventuel). « Remplacer » est désactivé pour ce type de fichier.
-          </div>
-
           <div className="grid gap-2 sm:grid-cols-[minmax(0,220px)_1fr] sm:items-end">
             <label className="grid gap-1 text-xs font-semibold uppercase tracking-wide text-black/60 dark:text-white/60">
               Date à restaurer
@@ -679,7 +669,7 @@ export function TicketImportForm({
             <p className="font-semibold">Annuler un import BILLETTERIE (prod)</p>
             <p className="mt-1">
               Retire les paiements sync Excel et les billets créés par l&apos;import du jour choisi.
-              Ne remet pas les billets effacés par « Remplacer… » (il faut une sauvegarde Hostinger).
+              Ne remet pas les billets effacés par une ancienne option « Remplacer… » (sauvegarde Hostinger).
             </p>
             <div className="mt-2 flex flex-wrap gap-2">
               <button

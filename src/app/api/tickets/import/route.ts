@@ -86,7 +86,8 @@ export async function POST(request: NextRequest) {
     const sheetNameValue = formData.get("sheetName");
     const defaultSellerEmailValue = formData.get("defaultSellerEmail");
     const dryRun = parseBoolean(formData.get("dryRun"));
-    const replaceExistingPeriodRequested = parseBoolean(formData.get("replaceExistingPeriod")) || parseBoolean(formData.get("replaceMonth"));
+    // Sécurité : l'import n'efface jamais les billets existants (complément uniquement).
+    const replaceExistingPeriodRequested = false;
     const syncPayments = formData.get("syncPayments") == null ? true : parseBoolean(formData.get("syncPayments"));
     const confirmDuplicateRaw = formData.get("confirmDuplicateKeys");
     let confirmDuplicateKeys: string[] = [];
