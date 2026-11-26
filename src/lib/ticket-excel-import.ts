@@ -1011,7 +1011,6 @@ export async function listTicketWorkbookImportHistory(
 
 export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImportOptions): Promise<TicketWorkbookImportResult> {
   const dryRun = options.dryRun ?? false;
-  const replaceExistingPeriod = options.replaceExistingPeriod ?? false;
   const includePreview = options.includePreview ?? dryRun;
   const maxPreviewRows = options.maxPreviewRows ?? 120;
   const range = buildRange(options);
@@ -1026,6 +1025,15 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           const normalized = normalizeHeader(name);
           return name.trim().length > 0 && !ignoredAutoSheets.has(normalized);
         });
+  const isBilletterieStyleImport = Boolean(
+    billetterieSheet
+    && sheetNames.some((name) => normalizeHeader(name) === "billetterie"),
+  );
+  // BILLETTERIE = complément uniquement (jamais remplacer / recalculer les billets déjà en système).
+  const replaceExistingPeriod = isBilletterieStyleImport
+    ? false
+    : (options.replaceExistingPeriod ?? false);
+  const importBatchId = `BILLETTERIE-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}`;
   const hasDetailedTicketSheets = workbook.SheetNames.some((name) => {
     const sheet = workbook.Sheets[name];
     return sheet ? sheetContainsDetailedTicketHeader(sheet) : false;
@@ -1693,6 +1701,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           commissionAmount: resolvedCommission.commissionAmount,
           commissionModeApplied: resolvedCommission.commissionModeApplied,
           notes: [
+            isBilletterieStyleImport ? `IMPORT_BILLETTERIE:${importBatchId}` : null,
             asString(pickValue(row, ["notes", "observation", "commentaire"])),
           ].filter(Boolean).join(" | ") || null,
         };

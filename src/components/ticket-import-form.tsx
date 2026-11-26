@@ -232,6 +232,7 @@ export function TicketImportForm({
   const [histFilter, setHistFilter] = useState({ year: "", month: "", email: "" });
   const [histLoading, setHistLoading] = useState(false);
   const [restoreLoading, setRestoreLoading] = useState(false);
+  const [rollbackLoading, setRollbackLoading] = useState(false);
   const [restoreDate, setRestoreDate] = useState(defaults.date);
 
   const currentSignature = useMemo(() => {
@@ -414,6 +415,44 @@ export function TicketImportForm({
       setHistory(body.data as HistoryEntry[]);
     }
     setHistLoading(false);
+  }
+
+  async function rollbackBilletterieImport(dryRun: boolean) {
+    const effectiveDay = restoreDate.trim() || currentPeriodDefaults().date;
+    setRollbackLoading(true);
+    setStatusType("loading");
+    setStatus(dryRun
+      ? `Simulation rollback BILLETTERIE du ${effectiveDay}...`
+      : `Annulation import BILLETTERIE du ${effectiveDay}...`);
+
+    const response = await fetch("/api/tickets/import/rollback-billetterie", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ day: effectiveDay, dryRun }),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok) {
+      setStatusType("error");
+      setStatus(body?.error ?? "Rollback BILLETTERIE impossible.");
+      setRollbackLoading(false);
+      return;
+    }
+
+    const data = body?.data as {
+      message?: string;
+      paymentsRemoved?: number;
+      ticketsRemoved?: number;
+      ticketNumbers?: string[];
+    } | undefined;
+    setStatusType("success");
+    setStatus(
+      `${data?.message ?? "Rollback terminé."}`
+      + (data?.ticketNumbers?.length ? ` PNR: ${data.ticketNumbers.slice(0, 20).join(", ")}${data.ticketNumbers.length > 20 ? "…" : ""}` : ""),
+    );
+    if (!dryRun) {
+      router.refresh();
+    }
+    setRollbackLoading(false);
   }
 
   async function restoreFromAudit() {
@@ -608,11 +647,11 @@ export function TicketImportForm({
               className="mt-0.5"
               disabled={form.dryRun}
             />
-            <span>Remplacer les ventes déjà enregistrées pour les dates détectées dans le fichier avant réimport (feuilles journalières ou dates dans les lignes, ex. BILLETTERIE).</span>
+            <span>Remplacer les ventes déjà enregistrées pour les dates détectées (feuilles journalières uniquement). Ignoré automatiquement pour BILLETTERIE.</span>
           </label>
 
           <div className="rounded-md bg-amber-100 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
-            Une date absente du fichier (par exemple <span className="font-semibold">07.04</span>) ne supprime plus les billets déjà encodés ce jour-là. Pour un import BILLETTERIE complémentaire (PNR manquants + sync paiements), laissez cette case décochée.
+            BILLETTERIE : seuls les PNR absents sont créés ; les billets déjà présents sont sautés (paiement sync éventuel). « Remplacer » est désactivé pour ce type de fichier.
           </div>
 
           <div className="grid gap-2 sm:grid-cols-[minmax(0,220px)_1fr] sm:items-end">
@@ -629,11 +668,42 @@ export function TicketImportForm({
             <button
               type="button"
               onClick={restoreFromAudit}
-              disabled={statusType === "loading" || restoreLoading}
+              disabled={statusType === "loading" || restoreLoading || rollbackLoading}
               className="rounded-md border border-amber-500 px-4 py-2 text-sm font-semibold text-amber-700 disabled:cursor-not-allowed disabled:opacity-60 dark:border-amber-400 dark:text-amber-200"
             >
               {restoreLoading ? "Restauration..." : "Restaurer les billets et paiements liés"}
             </button>
+          </div>
+
+          <div className="rounded-md border border-red-300/70 bg-red-50 p-3 text-xs text-red-900 dark:border-red-500/40 dark:bg-red-950/30 dark:text-red-100">
+            <p className="font-semibold">Annuler un import BILLETTERIE (prod)</p>
+            <p className="mt-1">
+              Retire les paiements sync Excel et les billets créés par l&apos;import du jour choisi.
+              Ne remet pas les billets effacés par « Remplacer… » (il faut une sauvegarde Hostinger).
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void rollbackBilletterieImport(true)}
+                disabled={statusType === "loading" || restoreLoading || rollbackLoading}
+                className="rounded-md border border-red-300 px-3 py-1.5 font-semibold disabled:opacity-60"
+              >
+                {rollbackLoading ? "…" : "Simuler rollback BILLETTERIE"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const ok = window.confirm(
+                    `Confirmer l'annulation de l'import BILLETTERIE du ${restoreDate || currentPeriodDefaults().date} ? Cette action retire paiements sync et billets créés par import.`,
+                  );
+                  if (ok) void rollbackBilletterieImport(false);
+                }}
+                disabled={statusType === "loading" || restoreLoading || rollbackLoading}
+                className="rounded-md bg-red-700 px-3 py-1.5 font-semibold text-white disabled:opacity-60"
+              >
+                Exécuter rollback BILLETTERIE
+              </button>
+            </div>
           </div>
         </>
       ) : null}
