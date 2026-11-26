@@ -1,7 +1,7 @@
 import { CommissionCalculationStatus, CommissionMode, PaymentStatus, Prisma, SaleNature, TravelClass } from "@prisma/client";
 import * as XLSX from "xlsx";
 import { pickCommissionRule } from "@/lib/commission";
-import { airlineRequiresBaseFareForCommission, resolveTicketCommissionOnSale } from "@/lib/ticket-commission-resolve";
+import { resolveTicketCommissionOnSale } from "@/lib/ticket-commission-resolve";
 import { getTicketDepositDebitAmount } from "@/lib/ticket-pricing";
 import { prisma } from "@/lib/prisma";
 import {
@@ -1575,10 +1575,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           depositBalanceByAccountKey.set(depositAccount.key, availableDepositBalance);
         }
 
-        if (airlineRequiresBaseFareForCommission(airline.code) && !baseFareAmount) {
-          throw new Error(`BaseFare obligatoire pour ${airline.name} (ligne PNR ${normalizedTicketNumber}).`);
-        }
-
+        // Import Excel : BaseFare non obligatoire (même ACG / ET) — on encode le billet tel quel.
         const consumedBefore = afterDepositRule ? (consumedAmountByAirlineId.get(airline.id) ?? 0) : 0;
         const nextAirfastTicketNumber = isAirFast ? (ticketCountByAirlineId.get(airline.id) ?? 0) + 1 : 0;
         if (isAirFast) {
