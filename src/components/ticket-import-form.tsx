@@ -59,6 +59,20 @@ type ImportResult = {
     status: "READY" | "SKIPPED_EMPTY" | "SKIPPED_OUTSIDE_RANGE" | "EXISTS" | "NEEDS_CONFIRM" | "PAYMENT_SYNC" | "ERROR";
     message: string | null;
   }>;
+  needsConfirmRows?: Array<{
+    sheet: string;
+    line: number;
+    sourceTicketNumber: string | null;
+    finalTicketNumber: string | null;
+    customerName: string | null;
+    amount: number | null;
+    currency: string | null;
+    paymentAmount?: number | null;
+    paymentDate?: string | null;
+    confirmKey?: string | null;
+    status: "NEEDS_CONFIRM";
+    message: string | null;
+  }>;
   previewTruncated: boolean;
   historyEntry?: HistoryEntry;
 };
@@ -94,6 +108,13 @@ function periodModeLabel(mode: HistoryEntry["periodMode"]) {
   if (mode === "YEAR") return "Année";
   if (mode === "CUSTOM") return "Plage";
   return "Mois";
+}
+
+function getNeedsConfirmRows(result: ImportResult) {
+  if (result.needsConfirmRows && result.needsConfirmRows.length > 0) {
+    return result.needsConfirmRows.filter((row) => row.confirmKey);
+  }
+  return result.previewRows.filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey);
 }
 
 function normalizeLooseText(value: string) {
@@ -340,9 +361,7 @@ export function TicketImportForm({
 
     if (nextResult.dryRun) {
       setPreviewSignature(currentSignature);
-      const stillNeeded = nextResult.previewRows
-        .filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey)
-        .map((row) => row.confirmKey!) ;
+      const stillNeeded = getNeedsConfirmRows(nextResult).map((row) => row.confirmKey!);
       setConfirmedDuplicateKeys((current) => current.filter((key) => stillNeeded.includes(key)));
     } else {
       setPreviewSignature("");
@@ -650,41 +669,44 @@ export function TicketImportForm({
             <div className="rounded-md border border-amber-300/60 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-100">
               <p className="font-semibold">PNR déjà présents — confirmez les billets supplémentaires à créer</p>
               <p className="mt-1">Cochez les lignes concernées, puis relancez la simulation puis l&apos;import.</p>
-              <div className="mt-2 max-h-48 space-y-1 overflow-auto">
-                {result.previewRows
-                  .filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey)
-                  .map((row) => {
-                    const key = row.confirmKey!;
-                    const checked = confirmedDuplicateKeys.includes(key);
-                    return (
-                      <label key={key} className="flex items-start gap-2">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(event) => {
-                            setConfirmedDuplicateKeys((current) => (
-                              event.target.checked
-                                ? [...current, key]
-                                : current.filter((value) => value !== key)
-                            ));
-                          }}
-                        />
-                        <span>
-                          {row.finalTicketNumber ?? row.sourceTicketNumber} — {row.customerName ?? "?"} — {row.amount?.toFixed(2) ?? "?"} {row.currency ?? "USD"}
-                          <span className="block text-black/55 dark:text-white/55">{row.message}</span>
-                        </span>
-                      </label>
-                    );
-                  })}
+              <div className="mt-2 max-h-64 space-y-2 overflow-auto">
+                {getNeedsConfirmRows(result).map((row) => {
+                  const key = row.confirmKey!;
+                  const checked = confirmedDuplicateKeys.includes(key);
+                  return (
+                    <label key={key} className="flex items-start gap-2 rounded border border-amber-200/70 bg-white/70 px-2 py-1.5 dark:border-amber-700/40 dark:bg-black/20">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={checked}
+                        onChange={(event) => {
+                          setConfirmedDuplicateKeys((current) => (
+                            event.target.checked
+                              ? [...current, key]
+                              : current.filter((value) => value !== key)
+                          ));
+                        }}
+                      />
+                      <span>
+                        <span className="font-semibold">{row.finalTicketNumber ?? row.sourceTicketNumber}</span>
+                        {" — "}
+                        {row.customerName ?? "?"}
+                        {" — "}
+                        {row.amount?.toFixed(2) ?? "?"} {row.currency ?? "USD"}
+                        {row.sheet ? (
+                          <span className="text-black/50 dark:text-white/50"> ({row.sheet} L{row.line})</span>
+                        ) : null}
+                        <span className="block text-black/55 dark:text-white/55">{row.message}</span>
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
               <button
                 type="button"
                 className="mt-2 rounded-md border border-amber-400/70 px-2 py-1 font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40"
                 onClick={() => {
-                  const keys = result.previewRows
-                    .filter((row) => row.status === "NEEDS_CONFIRM" && row.confirmKey)
-                    .map((row) => row.confirmKey!);
-                  setConfirmedDuplicateKeys(keys);
+                  setConfirmedDuplicateKeys(getNeedsConfirmRows(result).map((row) => row.confirmKey!));
                 }}
               >
                 Tout confirmer

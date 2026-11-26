@@ -60,6 +60,8 @@ export type TicketWorkbookImportResult = {
   range: { start: string; end: string };
   sheetNames: string[];
   previewRows: TicketWorkbookImportPreviewRow[];
+  /** Toutes les lignes à confirmer (hors limite de prévisualisation). */
+  needsConfirmRows: TicketWorkbookImportPreviewRow[];
   previewTruncated: boolean;
 };
 
@@ -833,8 +835,9 @@ function pushPreviewRow(
   list: TicketWorkbookImportPreviewRow[],
   row: Omit<TicketWorkbookImportPreviewRow, "paymentAmount" | "paymentDate" | "confirmKey"> & Partial<Pick<TicketWorkbookImportPreviewRow, "paymentAmount" | "paymentDate" | "confirmKey">>,
   maxPreviewRows: number,
+  options?: { force?: boolean },
 ) {
-  if (list.length >= maxPreviewRows) {
+  if (!options?.force && list.length >= maxPreviewRows) {
     return false;
   }
   list.push({
@@ -1097,6 +1100,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
   const reservedIncrementedPnrs = new Set<string>();
   const needsConfirmPreviewReserved = new Set<string>();
   const previewRows: TicketWorkbookImportPreviewRow[] = [];
+  const needsConfirmRows: TicketWorkbookImportPreviewRow[] = [];
   let previewTruncated = false;
 
   let existingPeriodTickets: Array<{
@@ -1496,26 +1500,28 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           // Numérotation preview seule (ne bloque pas les créations confirmées du même run).
           needsConfirmPreviewReserved.add(proposedExtraPnr);
           summary.needsConfirm += 1;
+          const confirmPreview = {
+            sheet: sheetName,
+            line,
+            sourceTicketNumber: ticketNumber,
+            finalTicketNumber: proposedExtraPnr,
+            customerName,
+            sellerName: seller.name ?? sellerName,
+            airlineName: asString(pickValue(row, ["airlineName", "compagnie", "airline"])),
+            route,
+            amount,
+            currency,
+            soldAt: soldAt.toISOString().slice(0, 10),
+            paymentAmount: excelPaymentAmount,
+            paymentDate: excelPaymentAt?.toISOString().slice(0, 10) ?? null,
+            confirmKey,
+            status: "NEEDS_CONFIRM" as const,
+            message: `PNR ${pnrKey} déjà présent (${initialCount} en système, occurrence n°${occurrence} dans le fichier). Confirmez pour enregistrer un billet supplémentaire sous ${proposedExtraPnr}.`,
+          };
+          // Toujours exposer les lignes à confirmer (hors plafond de prévisualisation).
+          needsConfirmRows.push(confirmPreview);
           if (includePreview) {
-            const stored = pushPreviewRow(previewRows, {
-              sheet: sheetName,
-              line,
-              sourceTicketNumber: ticketNumber,
-              finalTicketNumber: proposedExtraPnr,
-              customerName,
-              sellerName: seller.name ?? sellerName,
-              airlineName: asString(pickValue(row, ["airlineName", "compagnie", "airline"])),
-              route,
-              amount,
-              currency,
-              soldAt: soldAt.toISOString().slice(0, 10),
-              paymentAmount: excelPaymentAmount,
-              paymentDate: excelPaymentAt?.toISOString().slice(0, 10) ?? null,
-              confirmKey,
-              status: "NEEDS_CONFIRM",
-              message: `PNR ${pnrKey} déjà présent (${initialCount} en système, occurrence n°${occurrence} dans le fichier). Confirmez pour enregistrer un billet supplémentaire sous ${proposedExtraPnr}.`,
-            }, maxPreviewRows);
-            if (!stored) previewTruncated = true;
+            pushPreviewRow(previewRows, confirmPreview, maxPreviewRows, { force: true });
           }
           continue;
         }
@@ -1761,6 +1767,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
     },
     sheetNames,
     previewRows,
+    needsConfirmRows,
     previewTruncated,
   };
 }
