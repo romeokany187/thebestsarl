@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
+import { GoogleSheetsBilletteriePanel } from "@/components/google-sheets-billetterie-panel";
 
 type HistoryEntry = {
   id: string;
@@ -492,11 +493,13 @@ export function TicketImportForm({
   }
 
   return (
+    <div className="grid gap-4">
+    <GoogleSheetsBilletteriePanel />
     <form
       onSubmit={onSubmit}
       className="grid gap-3 rounded-xl border border-black/10 bg-white p-4 dark:border-white/10 dark:bg-zinc-900"
     >
-      <h3 className="text-sm font-semibold">Import Excel billets</h3>
+      <h3 className="text-sm font-semibold">Import Excel billets (fichier)</h3>
 
       <input
         type="file"
@@ -936,5 +939,6 @@ export function TicketImportForm({
         )}
       </div>
     </form>
+    </div>
   );
 }

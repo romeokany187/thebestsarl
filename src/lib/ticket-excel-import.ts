@@ -1009,6 +1009,51 @@ export async function listTicketWorkbookImportHistory(
   return entries;
 }
 
+/** Construit un classeur .xlsx minimal avec une feuille BILLETTERIE (réutilisé par Google Sheets). */
+export function buildBilletterieWorkbookBuffer(aoa: unknown[][]): Buffer {
+  if (!aoa.length) {
+    throw new Error("Aucune donnée à importer depuis la feuille.");
+  }
+  const workbook = XLSX.utils.book_new();
+  const sheet = XLSX.utils.aoa_to_sheet(aoa);
+  XLSX.utils.book_append_sheet(workbook, sheet, "BILLETTERIE");
+  return Buffer.from(XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }));
+}
+
+/** Import BILLETTERIE depuis un tableau (en-têtes + lignes), mêmes règles que l'Excel uploadé. */
+export async function importBilletterieFromAoa(options: {
+  aoa: unknown[][];
+  dryRun?: boolean;
+  defaultSellerEmail?: string;
+  confirmDuplicateKeys?: string[];
+  syncPayments?: boolean;
+  includePreview?: boolean;
+  maxPreviewRows?: number;
+  /** Début de période (défaut: 2025-01-01). */
+  startDate?: string;
+  endDate?: string;
+}): Promise<TicketWorkbookImportResult> {
+  const endDate = options.endDate ?? new Date().toISOString().slice(0, 10);
+  const startDate = options.startDate ?? "2025-01-01";
+  const year = Number.parseInt(endDate.slice(0, 4), 10) || new Date().getUTCFullYear();
+
+  return importTicketWorkbookFromBuffer({
+    fileBuffer: buildBilletterieWorkbookBuffer(options.aoa),
+    sheetName: "BILLETTERIE",
+    dryRun: options.dryRun ?? false,
+    defaultSellerEmail: options.defaultSellerEmail,
+    periodMode: "CUSTOM",
+    year,
+    startDate,
+    endDate,
+    replaceExistingPeriod: false,
+    syncPayments: options.syncPayments !== false,
+    confirmDuplicateKeys: options.confirmDuplicateKeys ?? [],
+    includePreview: options.includePreview ?? options.dryRun ?? false,
+    maxPreviewRows: options.maxPreviewRows ?? 200,
+  });
+}
+
 export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImportOptions): Promise<TicketWorkbookImportResult> {
   const dryRun = options.dryRun ?? false;
   const includePreview = options.includePreview ?? dryRun;
