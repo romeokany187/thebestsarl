@@ -57,7 +57,7 @@ type ImportResult = {
     paymentAmount?: number | null;
     paymentDate?: string | null;
     confirmKey?: string | null;
-    status: "READY" | "SKIPPED_EMPTY" | "SKIPPED_OUTSIDE_RANGE" | "EXISTS" | "NEEDS_CONFIRM" | "PAYMENT_SYNC" | "ERROR";
+    status: "READY" | "SKIPPED_EMPTY" | "SKIPPED_OUTSIDE_RANGE" | "EXISTS" | "UPDATED" | "NEEDS_CONFIRM" | "PAYMENT_SYNC" | "ERROR";
     message: string | null;
   }>;
   needsConfirmRows?: Array<{
@@ -305,7 +305,7 @@ export function TicketImportForm({
     setStatus(
       form.dryRun
         ? "Simulation en cours… analyse du fichier et des billets (peut prendre plusieurs minutes)."
-        : "Import en cours… création des PNR manquants et sync des paiements non payés (patience, ne fermez pas la page).",
+        : "Import en cours… maj des billets existants, PNR manquants et alignement des paiements sur Excel (patience, ne fermez pas la page).",
     );
 
     const payload = new FormData();
@@ -645,13 +645,13 @@ export function TicketImportForm({
 
       <div className="rounded-md bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
         <p>
-          Mode import sécurisé (quotidien) : les billets déjà en système sont <span className="font-semibold">conservés</span>.
-          Seuls les PNR absents sont ajoutés (éventuellement <span className="font-semibold">PNR-1</span> si confirmé).
+          Excel / Sheets = <span className="font-semibold">source de vérité</span> : un billet déjà en système est
+          {" "}<span className="font-semibold">mis à jour</span> (client, montant, route, compagnie, etc.).
+          Les PNR absents sont <span className="font-semibold">créés</span>. Aucune suppression automatique si une ligne disparaît du fichier.
         </p>
         <p className="mt-1">
-          Paiements : pour un billet <span className="font-semibold">non payé / partiel</span> en système, si la colonne
-          {" "}<span className="font-semibold">PAIEMENT</span> (+ date) du fichier indique un encaissement, le système crée le paiement manquant.
-          Un billet déjà <span className="font-semibold">payé</span> n&apos;est pas retouché.
+          Paiements : la colonne <span className="font-semibold">PAIEMENT</span> (+ date) devient le montant encaissé cible
+          (hausse, baisse ou remise à zéro). Les encaissements caisse manuels hors import ne sont pas effacés.
         </p>
       </div>
 
@@ -663,7 +663,7 @@ export function TicketImportForm({
           />
           <span>
             Traitement long en cours — ne fermez pas cet onglet. Le fichier est analysé ligne par ligne
-            (nouveaux billets + paiements manquants).
+            (mises à jour, nouveaux billets + alignement paiements).
           </span>
         </div>
       ) : null}

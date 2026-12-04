@@ -3,6 +3,9 @@ import { prisma } from "@/lib/prisma";
 import { getTicketTotalAmount } from "@/lib/ticket-pricing";
 import { buildTicketReceivableBalance, type TicketSaleForBalance } from "@/lib/ticket-payment-balance";
 
+const BILLETTERIE_IMPORT_SOURCE = "BILLETTERIE_EXCEL";
+const BILLETTERIE_IMPORT_METHOD = "IMPORT_BILLETTERIE";
+
 function toKinshasaDateKey(date: Date) {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Kinshasa",
@@ -50,113 +53,281 @@ function computePaymentStatus(totalDue: number, totalPaid: number): PaymentStatu
   return PaymentStatus.PARTIAL;
 }
 
+function normalizePaymentAmount(
+  payment: { amount: number; currency: string | null; amountUsd: number | null },
+  ticketCurrency: string,
+): number {
+  const ticketCur = (ticketCurrency ?? "USD").toUpperCase() === "CDF" ? "CDF" : "USD";
+  const paymentCur = (payment.currency ?? ticketCur).toUpperCase() === "CDF" ? "CDF" : "USD";
+  if (paymentCur === ticketCur) return Number(payment.amount) || 0;
+  if (ticketCur === "USD" && payment.amountUsd != null) return Number(payment.amountUsd) || 0;
+  return Number(payment.amount) || 0;
+}
+
 export type BilletteriePaymentSyncInput = {
   ticketId: string;
   ticketNumber: string;
-  excelPaidAmount: number;
+  /** Montant PAIEMENT de la feuille = total encaissé cible (0 si vide). */
+  excelPaidAmount: number | null;
   excelPaidAt: Date | null;
   dryRun?: boolean;
 };
 
 export type BilletteriePaymentSyncResult = {
-  action: "NONE" | "SYNC" | "SKIPPED_NO_RATE" | "SKIPPED_NO_AMOUNT";
+  action: "NONE" | "SYNC" | "SKIPPED_NO_RATE";
   delta: number;
   message: string;
 };
 
-/** Crée un paiement manquant si le fichier Excel indique un encaissement supérieur au système. */
+/**
+ * Aligne les encaissements billetterie sur la colonne PAIEMENT (source de vérité).
+ * - Cible = montant Excel (0 si vide / null)
+ * - Recrée les paiements importSource=BILLETTERIE_EXCEL pour coller à la cible
+ * - Ne supprime pas les paiements caisse manuels ; s'ils dépassent la cible, alerte
+ */
 export async function syncTicketPaymentFromBilletterie(
   input: BilletteriePaymentSyncInput,
 ): Promise<BilletteriePaymentSyncResult> {
-  if (!Number.isFinite(input.excelPaidAmount) || input.excelPaidAmount <= 0) {
-    return { action: "SKIPPED_NO_AMOUNT", delta: 0, message: "Aucun montant paiement dans le fichier." };
-  }
+  const targetPaid = Number.isFinite(input.excelPaidAmount)
+    ? Math.max(0, Number((input.excelPaidAmount as number).toFixed(2)))
+    : 0;
 
   const ticket = await prisma.ticketSale.findUnique({
     where: { id: input.ticketId },
-    include: { payments: true },
+    include: {
+      payments: {
+        select: {
+          id: true,
+          amount: true,
+          currency: true,
+          amountUsd: true,
+          importSource: true,
+        },
+      },
+    },
   });
 
   if (!ticket) {
     return { action: "NONE", delta: 0, message: "Billet introuvable." };
   }
 
-  // On ne touche que les billets non payés / partiels ; un billet déjà PAID est laissé intact.
-  if (ticket.paymentStatus === PaymentStatus.PAID) {
-    return { action: "NONE", delta: 0, message: "Billet déjà payé en système — aucun paiement ajouté." };
-  }
+  const ticketCurrency = (ticket.currency ?? "USD").toUpperCase() === "CDF" ? "CDF" : "USD";
+  const importPayments = ticket.payments.filter((payment) => payment.importSource === BILLETTERIE_IMPORT_SOURCE);
+  const nonImportPayments = ticket.payments.filter((payment) => payment.importSource !== BILLETTERIE_IMPORT_SOURCE);
 
-  const balance = buildTicketReceivableBalance(ticket as TicketSaleForBalance);
-  const delta = Number((input.excelPaidAmount - balance.paidAmount).toFixed(2));
-  if (delta <= 0.01) {
+  const nonImportPaid = Number(
+    nonImportPayments
+      .reduce((sum, payment) => sum + normalizePaymentAmount(payment, ticketCurrency), 0)
+      .toFixed(2),
+  );
+  const currentImportPaid = Number(
+    importPayments
+      .reduce((sum, payment) => sum + normalizePaymentAmount(payment, ticketCurrency), 0)
+      .toFixed(2),
+  );
+  const currentPaid = Number((nonImportPaid + currentImportPaid).toFixed(2));
+
+  // Partie billetterie nécessaire pour atteindre la cible sans toucher à la caisse manuelle.
+  const desiredImportPaid = Math.max(0, Number((targetPaid - nonImportPaid).toFixed(2)));
+  const delta = Number((desiredImportPaid - currentImportPaid).toFixed(2));
+  const totalDue = getTicketTotalAmount(ticket);
+  const nextPaid = Number((nonImportPaid + desiredImportPaid).toFixed(2));
+  const nextStatus = computePaymentStatus(totalDue, nextPaid);
+  const statusAlreadyOk = ticket.paymentStatus === nextStatus;
+
+  if (Math.abs(delta) < 0.015 && Math.abs(currentPaid - nextPaid) < 0.015 && statusAlreadyOk) {
+    if (nonImportPaid > targetPaid + 0.01) {
+      return {
+        action: "NONE",
+        delta: 0,
+        message: `Paiement déjà aligné côté import ; encaissements manuels (${nonImportPaid.toFixed(2)}) > cible Excel (${targetPaid.toFixed(2)}).`,
+      };
+    }
     return { action: "NONE", delta: 0, message: "Paiement déjà à jour dans le système." };
   }
 
   const paidAt = input.excelPaidAt && !Number.isNaN(input.excelPaidAt.getTime())
     ? input.excelPaidAt
     : ticket.soldAt;
-  const fxRate = await resolveFxRateUsdToCdf(paidAt);
-  if (!fxRate || fxRate <= 0) {
-    return {
-      action: "SKIPPED_NO_RATE",
-      delta,
-      message: `Taux du jour manquant pour synchroniser ${delta.toFixed(2)} USD (${toKinshasaDateKey(paidAt)}).`,
-    };
+
+  if (desiredImportPaid > 0) {
+    const fxRate = await resolveFxRateUsdToCdf(paidAt);
+    if (!fxRate || fxRate <= 0) {
+      return {
+        action: "SKIPPED_NO_RATE",
+        delta,
+        message: `Taux du jour manquant pour synchroniser ${desiredImportPaid.toFixed(2)} USD (${toKinshasaDateKey(paidAt)}).`,
+      };
+    }
   }
 
   const dayKey = toKinshasaDateKey(paidAt);
-  const externalKey = `BILLETTERIE:${input.ticketNumber.trim().toUpperCase()}:${dayKey}:${delta.toFixed(2)}`;
-  const reference = `BILL-${input.ticketNumber.trim().toUpperCase()}-${dayKey}`.slice(0, 120);
+  const warning = nonImportPaid > targetPaid + 0.01
+    ? ` Encaissements manuels (${nonImportPaid.toFixed(2)}) > cible Excel (${targetPaid.toFixed(2)}) — non modifiés.`
+    : "";
 
   if (input.dryRun) {
     return {
       action: "SYNC",
       delta,
-      message: `Paiement à synchroniser: +${delta.toFixed(2)} USD le ${dayKey}.`,
+      message: `Paiement Excel → système: cible ${targetPaid.toFixed(2)} (import ${currentImportPaid.toFixed(2)} → ${desiredImportPaid.toFixed(2)}).${warning}`,
     };
   }
 
-  const existingKey = await prisma.payment.findUnique({
-    where: { importExternalKey: externalKey },
-    select: { id: true },
-  }).catch(() => null);
-
-  if (existingKey) {
-    return { action: "NONE", delta: 0, message: "Paiement import déjà enregistré." };
+  const fxRate = desiredImportPaid > 0 ? await resolveFxRateUsdToCdf(paidAt) : 1;
+  if (desiredImportPaid > 0 && (!fxRate || fxRate <= 0)) {
+    return {
+      action: "SKIPPED_NO_RATE",
+      delta,
+      message: `Taux du jour manquant pour synchroniser ${desiredImportPaid.toFixed(2)} USD (${dayKey}).`,
+    };
   }
 
-  const currency = (ticket.currency ?? "USD").toUpperCase() === "CDF" ? "CDF" : "USD";
-  const amountUsd = currency === "USD" ? delta : delta / fxRate;
-  const amountCdf = currency === "CDF" ? delta : delta * fxRate;
-  const totalDue = getTicketTotalAmount(ticket);
-  const nextPaid = balance.paidAmount + delta;
+  const amountUsd = ticketCurrency === "USD" ? desiredImportPaid : desiredImportPaid / (fxRate as number);
+  const amountCdf = ticketCurrency === "CDF" ? desiredImportPaid : desiredImportPaid * (fxRate as number);
+  const externalKey = `BILLETTERIE:${input.ticketNumber.trim().toUpperCase()}:${dayKey}:TARGET:${desiredImportPaid.toFixed(2)}`;
+  const reference = `BILL-${input.ticketNumber.trim().toUpperCase()}-${dayKey}`.slice(0, 120);
 
   await prisma.$transaction(async (tx) => {
-    await tx.payment.create({
-      data: {
-        ticketId: ticket.id,
-        amount: delta,
-        currency,
-        fxRateUsdToCdf: fxRate,
-        amountUsd,
-        amountCdf,
-        method: "IMPORT_BILLETTERIE",
-        reference,
-        paidAt,
-        importSource: "BILLETTERIE_EXCEL",
-        importExternalKey: externalKey,
-      },
-    });
+    if (importPayments.length > 0) {
+      await tx.payment.deleteMany({
+        where: {
+          ticketId: ticket.id,
+          importSource: BILLETTERIE_IMPORT_SOURCE,
+        },
+      });
+    }
+
+    if (desiredImportPaid > 0.009) {
+      await tx.payment.create({
+        data: {
+          ticketId: ticket.id,
+          amount: desiredImportPaid,
+          currency: ticketCurrency,
+          fxRateUsdToCdf: fxRate as number,
+          amountUsd,
+          amountCdf,
+          method: BILLETTERIE_IMPORT_METHOD,
+          reference,
+          paidAt,
+          importSource: BILLETTERIE_IMPORT_SOURCE,
+          importExternalKey: externalKey,
+        },
+      });
+    }
+
     await tx.ticketSale.update({
       where: { id: ticket.id },
-      data: { paymentStatus: computePaymentStatus(totalDue, nextPaid) },
+      data: { paymentStatus: nextStatus },
     });
   }, { timeout: 30_000, maxWait: 10_000 });
 
   return {
     action: "SYNC",
     delta,
-    message: `Paiement synchronisé: +${delta.toFixed(2)} USD le ${dayKey}.`,
+    message: `Paiement aligné sur Excel: ${targetPaid.toFixed(2)} (statut ${nextStatus}).${warning}`,
+  };
+}
+
+export type BilletterieTicketUpdateInput = {
+  ticketId: string;
+  data: Prisma.TicketSaleUncheckedUpdateInput;
+  dryRun?: boolean;
+};
+
+export type BilletterieTicketUpdateResult = {
+  action: "NONE" | "UPDATED";
+  changedFields: string[];
+  message: string;
+};
+
+const TRACKED_TICKET_FIELDS = [
+  "customerName",
+  "route",
+  "travelClass",
+  "travelDate",
+  "soldAt",
+  "amount",
+  "baseFareAmount",
+  "currency",
+  "airlineId",
+  "sellerId",
+  "sellerName",
+  "saleNature",
+  "payerName",
+  "agencyMarkupAmount",
+  "commissionBaseAmount",
+  "commissionCalculationStatus",
+  "commissionRateUsed",
+  "commissionAmount",
+  "commissionModeApplied",
+] as const;
+
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a instanceof Date && b instanceof Date) {
+    return a.getTime() === b.getTime();
+  }
+  if (a instanceof Date || b instanceof Date) {
+    const aTime = a instanceof Date ? a.getTime() : a ? new Date(String(a)).getTime() : NaN;
+    const bTime = b instanceof Date ? b.getTime() : b ? new Date(String(b)).getTime() : NaN;
+    return aTime === bTime;
+  }
+  if (typeof a === "number" || typeof b === "number") {
+    const an = typeof a === "number" ? a : Number(a);
+    const bn = typeof b === "number" ? b : Number(b);
+    if (Number.isFinite(an) && Number.isFinite(bn)) {
+      return Math.abs(an - bn) < 0.015;
+    }
+  }
+  const as = a == null ? "" : String(a);
+  const bs = b == null ? "" : String(b);
+  return as === bs;
+}
+
+/** Met à jour un billet existant avec les valeurs de la feuille (Excel = source). */
+export async function updateTicketFromBilletterie(
+  input: BilletterieTicketUpdateInput,
+): Promise<BilletterieTicketUpdateResult> {
+  const existing = await prisma.ticketSale.findUnique({ where: { id: input.ticketId } });
+  if (!existing) {
+    return { action: "NONE", changedFields: [], message: "Billet introuvable." };
+  }
+
+  const patch: Prisma.TicketSaleUncheckedUpdateInput = {};
+  const changedFields: string[] = [];
+
+  for (const field of TRACKED_TICKET_FIELDS) {
+    if (!(field in input.data)) continue;
+    const nextValue = input.data[field];
+    if (nextValue === undefined) continue;
+    const currentValue = existing[field as keyof typeof existing];
+    if (!valuesEqual(currentValue, nextValue)) {
+      (patch as Record<string, unknown>)[field] = nextValue;
+      changedFields.push(field);
+    }
+  }
+
+  if (changedFields.length === 0) {
+    return { action: "NONE", changedFields: [], message: "Fiche billet déjà alignée sur Excel." };
+  }
+
+  if (input.dryRun) {
+    return {
+      action: "UPDATED",
+      changedFields,
+      message: `Mise à jour billet: ${changedFields.join(", ")}.`,
+    };
+  }
+
+  await prisma.ticketSale.update({
+    where: { id: input.ticketId },
+    data: patch,
+  });
+
+  return {
+    action: "UPDATED",
+    changedFields,
+    message: `Billet mis à jour depuis Excel (${changedFields.join(", ")}).`,
   };
 }
 

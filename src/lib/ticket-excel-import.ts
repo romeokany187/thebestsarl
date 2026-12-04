@@ -16,6 +16,7 @@ import {
   basePnrKey,
   pickExistingTicketForOccurrence,
   syncTicketPaymentFromBilletterie,
+  updateTicketFromBilletterie,
 } from "@/lib/ticket-billetterie-sync";
 
 type Row = Record<string, unknown>;
@@ -86,6 +87,7 @@ export type TicketWorkbookImportPreviewRow = {
     | "SKIPPED_EMPTY"
     | "SKIPPED_OUTSIDE_RANGE"
     | "EXISTS"
+    | "UPDATED"
     | "NEEDS_CONFIRM"
     | "PAYMENT_SYNC"
     | "ERROR";
@@ -1540,64 +1542,15 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           soldAt,
         });
 
-        // PNR déjà en système pour cette occurrence → pas de création, sync paiement éventuel.
+        // PNR déjà en système → on mettra à jour (champs + paiement) après résolution compagnie.
         if (matchedExisting) {
           usedExistingTicketIds.add(matchedExisting.id);
-          let paymentMessage = "Billet déjà présent en système.";
-          let status: TicketWorkbookImportPreviewRow["status"] = "EXISTS";
-
-          // Paiement : uniquement si le billet système n'est pas déjà PAID et que l'Excel a un montant PAIEMENT.
-          if (
-            syncPayments
-            && excelPaymentAmount
-            && excelPaymentAmount > 0
-            && matchedExisting.paymentStatus !== PaymentStatus.PAID
-          ) {
-            const sync = await syncTicketPaymentFromBilletterie({
-              ticketId: matchedExisting.id,
-              ticketNumber: matchedExisting.ticketNumber,
-              excelPaidAmount: excelPaymentAmount,
-              excelPaidAt: excelPaymentAt,
-              dryRun,
-            });
-            if (sync.action === "SYNC") {
-              summary.paymentsSynced += 1;
-              summary.updated += 1;
-              status = "PAYMENT_SYNC";
-              paymentMessage = sync.message;
-            } else if (sync.action === "SKIPPED_NO_RATE") {
-              paymentMessage = `${paymentMessage} ${sync.message}`;
-            }
-          }
-
-          summary.skippedExisting += 1;
-          if (includePreview) {
-            const stored = pushPreviewRow(previewRows, {
-              sheet: sheetName,
-              line,
-              sourceTicketNumber: ticketNumber,
-              finalTicketNumber: matchedExisting.ticketNumber,
-              customerName,
-              sellerName: seller.name ?? sellerName,
-              airlineName: asString(pickValue(row, ["airlineName", "compagnie", "airline"])),
-              route,
-              amount,
-              currency,
-              soldAt: soldAt.toISOString().slice(0, 10),
-              paymentAmount: excelPaymentAmount,
-              paymentDate: excelPaymentAt?.toISOString().slice(0, 10) ?? null,
-              status,
-              message: paymentMessage,
-            }, maxPreviewRows);
-            if (!stored) previewTruncated = true;
-          }
-          continue;
         }
 
         // Occurrence fichier > billets système : confirmation si la personne a déjà un billet en base.
         const confirmKey = `${sheetName}:${line}`;
         const initialCount = initialPnrCounts.get(pnrKey) ?? 0;
-        const isExtraBeyondSystem = occurrence > initialCount;
+        const isExtraBeyondSystem = !matchedExisting && occurrence > initialCount;
         const willIncrementPnr = isExtraBeyondSystem && (initialCount > 0 || occurrence > 1);
         const proposedExtraPnr = willIncrementPnr
           ? allocateIncrementedPnr(
@@ -1607,7 +1560,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           )
           : pnrKey;
 
-        if (isExtraBeyondSystem && initialCount > 0 && !confirmDuplicateKeys.has(confirmKey)) {
+        if (!matchedExisting && isExtraBeyondSystem && initialCount > 0 && !confirmDuplicateKeys.has(confirmKey)) {
           // Numérotation preview seule (ne bloque pas les créations confirmées du même run).
           needsConfirmPreviewReserved.add(proposedExtraPnr);
           summary.needsConfirm += 1;
@@ -1693,12 +1646,15 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
         }
 
         // Import Excel : BaseFare non obligatoire (même ACG / ET) — on encode le billet tel quel.
+        // Les compteurs dépôt / AirFast ne bougent que pour les créations (pas les mises à jour).
         const consumedBefore = afterDepositRule ? (consumedAmountByAirlineId.get(airline.id) ?? 0) : 0;
-        const nextAirfastTicketNumber = isAirFast ? (ticketCountByAirlineId.get(airline.id) ?? 0) + 1 : 0;
-        if (isAirFast) {
+        const nextAirfastTicketNumber = isAirFast
+          ? (matchedExisting ? (ticketCountByAirlineId.get(airline.id) ?? 0) : (ticketCountByAirlineId.get(airline.id) ?? 0) + 1)
+          : 0;
+        if (!matchedExisting && isAirFast) {
           ticketCountByAirlineId.set(airline.id, nextAirfastTicketNumber);
         }
-        if (afterDepositRule) {
+        if (!matchedExisting && afterDepositRule) {
           consumedAmountByAirlineId.set(airline.id, consumedBefore + amount);
         }
 
@@ -1714,6 +1670,25 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           commissionRateFromFile: commissionRateFromFile,
         });
 
+        const payerName = resolveImportedPayerName(asString(pickValue(row, ["payerName", "payant", "nom payeur"])), {
+          usersByKey: usersByPayerKey,
+          teamsByKey: teamsByPayerKey,
+          userKeys: Array.from(usersByPayerKey.keys()),
+          teamKeys: Array.from(teamsByPayerKey.keys()),
+        });
+        const saleNature = parseSaleNature(pickValue(row, ["saleNature", "nature vente", "nature"]));
+        const paymentStatusFromFile = (() => {
+          const fromStatut = parsePaymentStatus(pickValue(row, ["paymentStatus", "statut paiement", "statut", "etat paiement"]));
+          if (excelPaymentAmount && excelPaymentAmount > 0) {
+            if (excelPaymentAmount + 0.01 >= amount) return PaymentStatus.PAID;
+            return PaymentStatus.PARTIAL;
+          }
+          if (excelPaymentAmount === 0 || excelPaymentAmount == null) {
+            return PaymentStatus.UNPAID;
+          }
+          return fromStatut;
+        })();
+
         const data: Prisma.TicketSaleUncheckedCreateInput = {
           ticketNumber: normalizedTicketNumber,
           customerName,
@@ -1727,21 +1702,9 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           airlineId: airline.id,
           ...(seller.id ? { sellerId: seller.id } : {}),
           sellerName: seller.name ?? undefined,
-          saleNature: parseSaleNature(pickValue(row, ["saleNature", "nature vente", "nature"])),
-          paymentStatus: (() => {
-            const fromStatut = parsePaymentStatus(pickValue(row, ["paymentStatus", "statut paiement", "statut", "etat paiement"]));
-            if (excelPaymentAmount && excelPaymentAmount > 0) {
-              if (excelPaymentAmount + 0.01 >= amount) return PaymentStatus.PAID;
-              return PaymentStatus.PARTIAL;
-            }
-            return fromStatut;
-          })(),
-          payerName: resolveImportedPayerName(asString(pickValue(row, ["payerName", "payant", "nom payeur"])), {
-            usersByKey: usersByPayerKey,
-            teamsByKey: teamsByPayerKey,
-            userKeys: Array.from(usersByPayerKey.keys()),
-            teamKeys: Array.from(teamsByPayerKey.keys()),
-          }),
+          saleNature,
+          paymentStatus: paymentStatusFromFile,
+          payerName,
           agencyMarkupPercent: 0,
           agencyMarkupAmount,
           commissionBaseAmount: resolvedCommission.commissionBaseAmount,
@@ -1754,6 +1717,87 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
             asString(pickValue(row, ["notes", "observation", "commentaire"])),
           ].filter(Boolean).join(" | ") || null,
         };
+
+        // Excel = source de vérité : billet déjà présent → maj fiche + alignement paiement.
+        if (matchedExisting) {
+          const updateResult = await updateTicketFromBilletterie({
+            ticketId: matchedExisting.id,
+            dryRun,
+            data: {
+              customerName,
+              route,
+              travelClass,
+              travelDate,
+              soldAt,
+              amount,
+              baseFareAmount: resolvedCommission.baseFareAmount,
+              currency,
+              airlineId: airline.id,
+              ...(seller.id ? { sellerId: seller.id } : { sellerId: null }),
+              sellerName: seller.name ?? sellerName ?? null,
+              saleNature,
+              payerName,
+              agencyMarkupAmount,
+              commissionBaseAmount: resolvedCommission.commissionBaseAmount,
+              commissionCalculationStatus: resolvedCommission.commissionCalculationStatus,
+              commissionRateUsed: resolvedCommission.commissionRateUsed,
+              commissionAmount: resolvedCommission.commissionAmount,
+              commissionModeApplied: resolvedCommission.commissionModeApplied,
+            },
+          });
+
+          let paymentMessage: string | null = null;
+          let paymentSynced = false;
+          let status: TicketWorkbookImportPreviewRow["status"] = updateResult.action === "UPDATED" ? "UPDATED" : "EXISTS";
+
+          if (syncPayments) {
+            const sync = await syncTicketPaymentFromBilletterie({
+              ticketId: matchedExisting.id,
+              ticketNumber: matchedExisting.ticketNumber,
+              excelPaidAmount: excelPaymentAmount ?? 0,
+              excelPaidAt: excelPaymentAt,
+              dryRun,
+            });
+            if (sync.action === "SYNC") {
+              summary.paymentsSynced += 1;
+              paymentSynced = true;
+              status = "PAYMENT_SYNC";
+              paymentMessage = sync.message;
+            } else if (sync.action === "SKIPPED_NO_RATE") {
+              paymentMessage = sync.message;
+            } else {
+              paymentMessage = sync.message;
+            }
+          }
+
+          if (updateResult.action === "UPDATED" || paymentSynced) {
+            summary.updated += 1;
+          } else {
+            summary.skippedExisting += 1;
+          }
+
+          if (includePreview) {
+            const stored = pushPreviewRow(previewRows, {
+              sheet: sheetName,
+              line,
+              sourceTicketNumber: ticketNumber,
+              finalTicketNumber: matchedExisting.ticketNumber,
+              customerName,
+              sellerName: seller.name ?? sellerName,
+              airlineName: airline.name,
+              route,
+              amount,
+              currency,
+              soldAt: soldAt.toISOString().slice(0, 10),
+              paymentAmount: excelPaymentAmount,
+              paymentDate: excelPaymentAt?.toISOString().slice(0, 10) ?? null,
+              status,
+              message: [updateResult.message, paymentMessage].filter(Boolean).join(" "),
+            }, maxPreviewRows);
+            if (!stored) previewTruncated = true;
+          }
+          continue;
+        }
 
         const depositDebitAmount = depositAccount
           ? getTicketDepositDebitAmount({
@@ -1776,9 +1820,9 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
             depositBalanceByAccountKey.set(depositAccount.key, (depositBalanceByAccountKey.get(depositAccount.key) ?? 0) - depositDebitAmount);
           }
           summary.created += 1;
-          if (syncPayments && excelPaymentAmount && excelPaymentAmount > 0) {
+          if (syncPayments) {
             summary.paymentsSynced += 1;
-            paymentSyncMessage = `Paiement à synchroniser: ${excelPaymentAmount.toFixed(2)} USD${excelPaymentAt ? ` le ${excelPaymentAt.toISOString().slice(0, 10)}` : ""}.`;
+            paymentSyncMessage = `Paiement Excel cible: ${(excelPaymentAmount ?? 0).toFixed(2)} USD${excelPaymentAt ? ` le ${excelPaymentAt.toISOString().slice(0, 10)}` : ""}.`;
           }
         } else {
           await prisma.$transaction(async (tx) => {
@@ -1805,11 +1849,11 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           }, { timeout: 60_000, maxWait: 20_000 });
           summary.created += 1;
 
-          if (createdTicketId && syncPayments && excelPaymentAmount && excelPaymentAmount > 0) {
+          if (createdTicketId && syncPayments) {
             const sync = await syncTicketPaymentFromBilletterie({
               ticketId: createdTicketId,
               ticketNumber: normalizedTicketNumber,
-              excelPaidAmount: excelPaymentAmount,
+              excelPaidAmount: excelPaymentAmount ?? 0,
               excelPaidAt: excelPaymentAt,
               dryRun: false,
             });
