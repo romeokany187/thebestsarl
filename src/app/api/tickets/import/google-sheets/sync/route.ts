@@ -33,12 +33,14 @@ export async function GET() {
       appsScript: buildGoogleSheetsAppsScript({
         webhookUrl,
         secret: config.webhookSecret || "DEFINIR_GOOGLE_SHEETS_WEBHOOK_SECRET",
+        sheetName: config.sheetName,
       }),
       setup: [
         "Créer un compte de service Google Cloud (API Google Sheets activée).",
         "Partager la feuille Google avec l'email du compte de service (lecteur).",
-        "Renseigner GOOGLE_SHEETS_CLIENT_EMAIL, GOOGLE_SHEETS_PRIVATE_KEY, GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_SHEETS_WEBHOOK_SECRET.",
-        "Coller le script Apps Script dans la feuille (Extensions > Apps Script) et ajouter un déclencheur onEdit.",
+        "Renseigner GOOGLE_SHEETS_CLIENT_EMAIL, GOOGLE_SHEETS_PRIVATE_KEY, GOOGLE_SHEETS_SPREADSHEET_ID, GOOGLE_SHEETS_WEBHOOK_SECRET (prod).",
+        "Extensions > Apps Script : coller le script, enregistrer, exécuter installLiveSyncTrigger (autoriser).",
+        "Les edits sur l'onglet BILLETTERIE synchronisent automatiquement (debounce ~60s).",
       ],
     },
   });

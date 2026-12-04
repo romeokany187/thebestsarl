@@ -193,28 +193,78 @@ export async function syncBilletterieFromGoogleSheets(options?: {
 export function buildGoogleSheetsAppsScript(options: {
   webhookUrl: string;
   secret: string;
+  sheetName?: string;
 }) {
   const secret = options.secret || "VOTRE_SECRET";
   const webhookUrl = options.webhookUrl;
+  const sheetName = (options.sheetName || "BILLETTERIE").trim() || "BILLETTERIE";
   return `/**
  * THEBEST SARL — sync live BILLETTERIE → application
- * 1. Extensions > Apps Script
- * 2. Coller ce script
- * 3. Remplacer WEBHOOK_URL / SECRET si besoin
- * 4. Déclencheur : Édition > À la modification (onEdit)
  *
- * Astuce : onEdit déclenche une sync complète (mêmes règles que l'import Excel).
- * Un verrou côté serveur évite les syncs en parallèle.
+ * Installation (une seule fois) :
+ * 1. Extensions > Apps Script
+ * 2. Remplacer le contenu par ce script > Enregistrer
+ * 3. Exécuter installLiveSyncTrigger (autoriser les permissions)
+ * 4. Vérifier : Déclencheurs (horloge) = onBilletterieEdit à la modification
+ *
+ * Important : UrlFetchApp exige un déclencheur *installable*
+ * (un simple onEdit Google ne peut pas appeler le webhook).
+ * Debounce ~60s pour éviter une sync à chaque frappe.
  */
 var WEBHOOK_URL = ${JSON.stringify(webhookUrl)};
 var SECRET = ${JSON.stringify(secret)};
+var TARGET_SHEET = ${JSON.stringify(sheetName)};
+var DEBOUNCE_MS = 60000;
 
-function onEdit(e) {
+function onBilletterieEdit(e) {
   try {
-    syncBilletterieToTheBest();
+    if (e && e.range) {
+      var editedSheet = e.range.getSheet().getName();
+      if (editedSheet !== TARGET_SHEET) return;
+    }
+    scheduleBilletterieSync_();
   } catch (err) {
     console.error(err);
   }
+}
+
+function scheduleBilletterieSync_() {
+  var props = PropertiesService.getScriptProperties();
+  var now = Date.now();
+  var last = Number(props.getProperty("lastSyncAt") || "0");
+  props.setProperty("syncPending", "1");
+
+  if (now - last < DEBOUNCE_MS) {
+    ensureDelayedSyncTrigger_();
+    return;
+  }
+
+  props.setProperty("lastSyncAt", String(now));
+  props.setProperty("syncPending", "0");
+  syncBilletterieToTheBest();
+}
+
+function ensureDelayedSyncTrigger_() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "runPendingBilletterieSync") return;
+  }
+  ScriptApp.newTrigger("runPendingBilletterieSync").timeBased().after(DEBOUNCE_MS).create();
+}
+
+function runPendingBilletterieSync() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "runPendingBilletterieSync") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty("syncPending") !== "1") return;
+  props.setProperty("syncPending", "0");
+  props.setProperty("lastSyncAt", String(Date.now()));
+  syncBilletterieToTheBest();
 }
 
 function syncBilletterieToTheBest() {
@@ -223,19 +273,44 @@ function syncBilletterieToTheBest() {
 
   try {
     var response = UrlFetchApp.fetch(WEBHOOK_URL, {
-      method: 'post',
-      contentType: 'application/json',
-      headers: { 'x-thebest-sheets-secret': SECRET },
+      method: "post",
+      contentType: "application/json",
+      headers: { "x-thebest-sheets-secret": SECRET },
       payload: JSON.stringify({
-        source: 'GOOGLE_APPS_SCRIPT',
+        source: "GOOGLE_APPS_SCRIPT",
         dryRun: false,
-        reason: 'onEdit'
+        reason: "onEdit",
       }),
-      muteHttpExceptions: true
+      muteHttpExceptions: true,
     });
-    console.log(response.getResponseCode() + ' ' + response.getContentText());
+    console.log(response.getResponseCode() + " " + response.getContentText());
   } finally {
     lock.releaseLock();
+  }
+}
+
+/** À lancer UNE fois depuis l'éditeur Apps Script (▶️). */
+function installLiveSyncTrigger() {
+  var ss = SpreadsheetApp.getActive();
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    var fn = triggers[i].getHandlerFunction();
+    if (fn === "onBilletterieEdit" || fn === "runPendingBilletterieSync" || fn === "onEdit") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+  ScriptApp.newTrigger("onBilletterieEdit").forSpreadsheet(ss).onEdit().create();
+  // Premier appel pour forcer l'autorisation UrlFetchApp
+  syncBilletterieToTheBest();
+}
+
+function uninstallLiveSyncTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    var fn = triggers[i].getHandlerFunction();
+    if (fn === "onBilletterieEdit" || fn === "runPendingBilletterieSync" || fn === "onEdit") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
   }
 }
 `;

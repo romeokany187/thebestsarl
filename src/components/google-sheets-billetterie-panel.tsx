@@ -78,7 +78,8 @@ export function GoogleSheetsBilletteriePanel() {
         <div>
           <h3 className="text-sm font-semibold">Google Sheets live (BILLETTERIE)</h3>
           <p className="mt-0.5 text-xs text-black/60 dark:text-white/60">
-            Même règles que l&apos;import Excel : Excel = source de vérité (maj billets + paiements), PNR manquants créés, pas de suppression auto.
+            Live prod : coller le script Apps Script puis exécuter <span className="font-semibold">installLiveSyncTrigger</span> une fois.
+            Excel = source de vérité (maj + paiements), debounce ~60s, pas de suppression auto.
           </p>
         </div>
         <button

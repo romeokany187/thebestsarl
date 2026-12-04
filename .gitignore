@@ -43,3 +43,4 @@ import.env
 next-env.d.ts
 .env*.local
 imports/
+.local/
