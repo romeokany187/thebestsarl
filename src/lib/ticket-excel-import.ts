@@ -315,6 +315,65 @@ function asNumber(value: unknown) {
   return Number.isFinite(num) ? num : null;
 }
 
+/**
+ * Colonne PAIEMENT feuille BILLETTERIE :
+ * - montant numérique (ex. "$225,00") → ce montant
+ * - texte "PAYÉ" → total billet
+ * - texte "NON PAYÉ" → 0
+ * - vide → null (ne pas forcer un wipe)
+ */
+function parseBilletteriePaidAmount(value: unknown, ticketAmount: number | null): number | null {
+  const numeric = asNumber(value);
+  if (numeric !== null) return numeric;
+
+  const text = (asString(value) ?? "")
+    .trim()
+    .toUpperCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ");
+  if (!text) return null;
+
+  if (
+    text === "PAYE"
+    || text === "PAYER"
+    || text === "PAID"
+    || text === "OUI"
+    || text === "YES"
+    || text === "1"
+    || text.startsWith("PAYE")
+  ) {
+    return ticketAmount != null && ticketAmount > 0 ? ticketAmount : null;
+  }
+
+  if (
+    text === "NON PAYE"
+    || text === "IMPAYE"
+    || text === "UNPAID"
+    || text === "NON"
+    || text === "NO"
+    || text === "-"
+  ) {
+    return 0;
+  }
+
+  return null;
+}
+
+function resolveBilletteriePaymentTarget(options: {
+  paiementRaw: unknown;
+  statutRaw: unknown;
+  ticketAmount: number;
+}): number | null {
+  const fromPaiement = parseBilletteriePaidAmount(options.paiementRaw, options.ticketAmount);
+  if (fromPaiement !== null) return fromPaiement;
+
+  const status = parsePaymentStatus(options.statutRaw);
+  if (status === PaymentStatus.PAID) return options.ticketAmount;
+  if (status === PaymentStatus.UNPAID) return 0;
+  return null;
+}
+
 function excelSerialToDate(serial: number) {
   const parsed = XLSX.SSF.parse_date_code(serial);
   if (!parsed) return null;
@@ -1463,8 +1522,8 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
         const travelDateRaw = pickValue(row, ["travelDate", "date voyage", "departure date", "date depart", "date de vol"]);
         const soldAt = sheetDate ?? asDate(soldAtRaw) ?? asDate(travelDateRaw) ?? new Date();
         const travelDate = asDate(travelDateRaw) ?? soldAt;
-        const excelPaymentAmount = asNumber(pickValue(row, ["paiement", "montant paye", "montant paiement", "payment amount", "paid amount"])) ?? excelPaymentAmountPreview;
         const excelPaymentAt = asDate(pickValue(row, ["date de paiement", "date paiement", "payment date", "paid at", "paidAt"])) ?? excelPaymentDatePreview;
+        // Montant PAIEMENT résolu plus bas (après amount), car "PAYÉ" texte = total billet.
 
         if (!soldAt || !travelDate) {
           throw new Error("Date de vente ou de voyage invalide.");
@@ -1485,7 +1544,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
               amount: asNumber(pickValue(row, ["amount", "prix", "montant", "ticket amount"])),
               currency: (asString(pickValue(row, ["currency", "devise"])) ?? "USD").toUpperCase(),
               soldAt: soldAt.toISOString().slice(0, 10),
-              paymentAmount: excelPaymentAmount,
+              paymentAmount: excelPaymentAmountPreview,
               paymentDate: excelPaymentAt?.toISOString().slice(0, 10) ?? null,
               status: "SKIPPED_OUTSIDE_RANGE",
               message: "Date hors période cible.",
@@ -1509,6 +1568,14 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
         if (!amount || amount <= 0) {
           throw new Error("Montant billet invalide.");
         }
+
+        const paiementRaw = pickValue(row, ["paiement", "montant paye", "montant paiement", "payment amount", "paid amount"]);
+        const statutPaiementRaw = pickValue(row, ["paymentStatus", "statut paiement", "statut", "etat paiement"]);
+        const excelPaymentAmount = resolveBilletteriePaymentTarget({
+          paiementRaw,
+          statutRaw: statutPaiementRaw,
+          ticketAmount: amount,
+        });
 
         let resolvedTicketNumber = ticketNumber ?? "";
         if (looksLikeRouteValue(resolvedTicketNumber) && looksLikePnrValue(route)) {
@@ -1678,14 +1745,12 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
         });
         const saleNature = parseSaleNature(pickValue(row, ["saleNature", "nature vente", "nature"]));
         const paymentStatusFromFile = (() => {
-          const fromStatut = parsePaymentStatus(pickValue(row, ["paymentStatus", "statut paiement", "statut", "etat paiement"]));
-          if (excelPaymentAmount && excelPaymentAmount > 0) {
+          const fromStatut = parsePaymentStatus(statutPaiementRaw);
+          if (excelPaymentAmount != null && excelPaymentAmount > 0) {
             if (excelPaymentAmount + 0.01 >= amount) return PaymentStatus.PAID;
             return PaymentStatus.PARTIAL;
           }
-          if (excelPaymentAmount === 0 || excelPaymentAmount == null) {
-            return PaymentStatus.UNPAID;
-          }
+          if (excelPaymentAmount === 0) return PaymentStatus.UNPAID;
           return fromStatut;
         })();
 
@@ -1750,11 +1815,11 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           let paymentSynced = false;
           let status: TicketWorkbookImportPreviewRow["status"] = updateResult.action === "UPDATED" ? "UPDATED" : "EXISTS";
 
-          if (syncPayments) {
+          if (syncPayments && excelPaymentAmount !== null) {
             const sync = await syncTicketPaymentFromBilletterie({
               ticketId: matchedExisting.id,
               ticketNumber: matchedExisting.ticketNumber,
-              excelPaidAmount: excelPaymentAmount ?? 0,
+              excelPaidAmount: excelPaymentAmount,
               excelPaidAt: excelPaymentAt,
               dryRun,
             });
@@ -1820,9 +1885,9 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
             depositBalanceByAccountKey.set(depositAccount.key, (depositBalanceByAccountKey.get(depositAccount.key) ?? 0) - depositDebitAmount);
           }
           summary.created += 1;
-          if (syncPayments) {
+          if (syncPayments && excelPaymentAmount !== null) {
             summary.paymentsSynced += 1;
-            paymentSyncMessage = `Paiement Excel cible: ${(excelPaymentAmount ?? 0).toFixed(2)} USD${excelPaymentAt ? ` le ${excelPaymentAt.toISOString().slice(0, 10)}` : ""}.`;
+            paymentSyncMessage = `Paiement Excel cible: ${excelPaymentAmount.toFixed(2)} USD${excelPaymentAt ? ` le ${excelPaymentAt.toISOString().slice(0, 10)}` : ""}.`;
           }
         } else {
           await prisma.$transaction(async (tx) => {
@@ -1849,11 +1914,11 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           }, { timeout: 60_000, maxWait: 20_000 });
           summary.created += 1;
 
-          if (createdTicketId && syncPayments) {
+          if (createdTicketId && syncPayments && excelPaymentAmount !== null) {
             const sync = await syncTicketPaymentFromBilletterie({
               ticketId: createdTicketId,
               ticketNumber: normalizedTicketNumber,
-              excelPaidAmount: excelPaymentAmount ?? 0,
+              excelPaidAmount: excelPaymentAmount,
               excelPaidAt: excelPaymentAt,
               dryRun: false,
             });
