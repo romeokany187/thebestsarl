@@ -18,6 +18,27 @@ import {
   syncTicketPaymentFromBilletterie,
   updateTicketFromBilletterie,
 } from "@/lib/ticket-billetterie-sync";
+import { kinshasaDateKey } from "@/lib/kinshasa-time";
+
+/** Ajoute N jours à une date ISO YYYY-MM-DD (calendrier UTC). */
+function addDaysIso(isoDate: string, days: number) {
+  const [year, month, day] = isoDate.split("-").map((part) => Number.parseInt(part, 10));
+  const next = new Date(Date.UTC(year, month - 1, day + days, 12, 0, 0, 0));
+  return next.toISOString().slice(0, 10);
+}
+
+/** En-têtes date d'émission / vente — jamais le jeton nu « date » (collision DATE DE PAIEMENT / VOL). */
+const SOLD_AT_HEADER_ALIASES = [
+  "date d emision",
+  "date d emission",
+  "date emission",
+  "date d'emision",
+  "date d'emission",
+  "datedemision",
+  "date vente",
+  "sale date",
+  "soldAt",
+] as const;
 
 type Row = Record<string, unknown>;
 
@@ -208,6 +229,15 @@ function parseSheetDateFromName(sheetName: string, year: number) {
   return null;
 }
 
+function cellHasValue(value: unknown) {
+  return value !== undefined && value !== null && String(value).trim() !== "";
+}
+
+/**
+ * Résout une colonne par alias.
+ * Exact d'abord ; fuzzy ensuite seulement pour les en-têtes assez longs,
+ * via préfixe (évite « paiement » → « DATE DE PAIEMENT », « date » → n'importe quelle date).
+ */
 function pickValue(row: Row, headers: string[]) {
   const normalizedKeys = new Map<string, unknown>();
   Object.entries(row).forEach(([key, value]) => {
@@ -217,17 +247,24 @@ function pickValue(row: Row, headers: string[]) {
   for (const header of headers) {
     const normalizedHeader = normalizeHeader(header);
     const found = normalizedKeys.get(normalizedHeader);
-    if (found !== undefined && found !== null && String(found).trim() !== "") {
-      return found;
-    }
+    if (cellHasValue(found)) return found;
+  }
 
-    if (normalizedHeader.length >= 3) {
-      for (const [key, value] of normalizedKeys.entries()) {
-        if (key.length < 3) continue;
-        if ((key.includes(normalizedHeader) || normalizedHeader.includes(key)) && value !== undefined && value !== null && String(value).trim() !== "") {
-          return value;
-        }
+  for (const header of headers) {
+    const normalizedHeader = normalizeHeader(header);
+    // Jetons trop courts ("date", "nom", "code") : pas de fuzzy includes.
+    if (normalizedHeader.length < 5) continue;
+
+    const candidates: Array<{ key: string; value: unknown }> = [];
+    for (const [key, value] of normalizedKeys.entries()) {
+      if (!cellHasValue(value) || key.length < 5) continue;
+      if (key.startsWith(normalizedHeader) || normalizedHeader.startsWith(key)) {
+        candidates.push({ key, value });
       }
+    }
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => a.key.length - b.key.length);
+      return candidates[0].value;
     }
   }
 
@@ -569,17 +606,7 @@ function collectSoldDatesFromDetailedSheet(sheet: XLSX.WorkSheet): Date[] {
   const rows = toRowsFromMatrix(sheet);
   const dates: Date[] = [];
   for (const row of rows) {
-    const soldAtRaw = pickValue(row, [
-      "soldAt",
-      "date vente",
-      "sale date",
-      "date",
-      "date d emision",
-      "date d emission",
-      "date emission",
-      "date d'emision",
-      "date d'emission",
-    ]);
+    const soldAtRaw = pickValue(row, [...SOLD_AT_HEADER_ALIASES]);
     const travelDateRaw = pickValue(row, ["travelDate", "date voyage", "departure date", "date depart", "date de vol"]);
     const soldAt = asDate(soldAtRaw) ?? asDate(travelDateRaw);
     if (soldAt) dates.push(soldAt);
@@ -1094,7 +1121,8 @@ export async function importBilletterieFromAoa(options: {
   startDate?: string;
   endDate?: string;
 }): Promise<TicketWorkbookImportResult> {
-  const endDate = options.endDate ?? new Date().toISOString().slice(0, 10);
+  // Kinshasa (+ marge) : évite de couper les billets du jour à cause du décalage UTC serveur.
+  const endDate = options.endDate ?? addDaysIso(kinshasaDateKey(), 45);
   const startDate = options.startDate ?? "2025-01-01";
   const year = Number.parseInt(endDate.slice(0, 4), 10) || new Date().getUTCFullYear();
 
@@ -1518,7 +1546,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
       }
 
       try {
-        const soldAtRaw = pickValue(row, ["soldAt", "date vente", "sale date", "date", "date d emision", "date d emission", "date emission", "date d'emision", "date d'emission"]);
+        const soldAtRaw = pickValue(row, [...SOLD_AT_HEADER_ALIASES]);
         const travelDateRaw = pickValue(row, ["travelDate", "date voyage", "departure date", "date depart", "date de vol"]);
         const soldAt = sheetDate ?? asDate(soldAtRaw) ?? asDate(travelDateRaw) ?? new Date();
         const travelDate = asDate(travelDateRaw) ?? soldAt;

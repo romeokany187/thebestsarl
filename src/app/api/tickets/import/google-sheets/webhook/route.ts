@@ -55,6 +55,8 @@ export async function POST(request: NextRequest) {
         summary: sync.result.summary,
         range: sync.result.range,
         needsConfirm: sync.result.summary.needsConfirm,
+        errors: (sync.result.errors ?? []).slice(0, 25),
+        recouvrementApp: sync.recouvrementApp ?? null,
       },
     });
   } catch (error) {
