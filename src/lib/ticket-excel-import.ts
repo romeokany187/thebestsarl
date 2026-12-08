@@ -20,13 +20,6 @@ import {
 } from "@/lib/ticket-billetterie-sync";
 import { kinshasaDateKey } from "@/lib/kinshasa-time";
 
-/** Ajoute N jours à une date ISO YYYY-MM-DD (calendrier UTC). */
-function addDaysIso(isoDate: string, days: number) {
-  const [year, month, day] = isoDate.split("-").map((part) => Number.parseInt(part, 10));
-  const next = new Date(Date.UTC(year, month - 1, day + days, 12, 0, 0, 0));
-  return next.toISOString().slice(0, 10);
-}
-
 /** En-têtes date d'émission / vente — jamais le jeton nu « date » (collision DATE DE PAIEMENT / VOL). */
 const SOLD_AT_HEADER_ALIASES = [
   "date d emision",
@@ -50,6 +43,8 @@ export type TicketWorkbookImportOptions = {
   dryRun?: boolean;
   /** Sheets live : créer automatiquement les PNR supplémentaires sans UI de confirmation. */
   autoConfirmDuplicates?: boolean;
+  /** Sheets live : ne jamais exclure une ligne pour date hors plage. */
+  ignoreSoldAtRange?: boolean;
   defaultSellerEmail?: string;
   year: number;
   month?: number;
@@ -1120,17 +1115,19 @@ export async function importBilletterieFromAoa(options: {
   defaultSellerEmail?: string;
   confirmDuplicateKeys?: string[];
   autoConfirmDuplicates?: boolean;
+  /** Défaut true pour Sheets : aucune barrière de date. */
+  ignoreSoldAtRange?: boolean;
   syncPayments?: boolean;
   includePreview?: boolean;
   maxPreviewRows?: number;
-  /** Début de période (défaut: 2025-01-01). */
+  /** Début de période (défaut ouvert). */
   startDate?: string;
   endDate?: string;
 }): Promise<TicketWorkbookImportResult> {
-  // Kinshasa (+ marge) : évite de couper les billets du jour à cause du décalage UTC serveur.
-  const endDate = options.endDate ?? addDaysIso(kinshasaDateKey(), 45);
-  const startDate = options.startDate ?? "2025-01-01";
-  const year = Number.parseInt(endDate.slice(0, 4), 10) || new Date().getUTCFullYear();
+  // Plage ouverte : un billet du 9 novembre saisi aujourd'hui doit entrer.
+  const endDate = options.endDate ?? "2099-12-31";
+  const startDate = options.startDate ?? "2000-01-01";
+  const year = Number.parseInt(kinshasaDateKey().slice(0, 4), 10) || new Date().getUTCFullYear();
 
   return importTicketWorkbookFromBuffer({
     fileBuffer: buildBilletterieWorkbookBuffer(options.aoa),
@@ -1145,6 +1142,7 @@ export async function importBilletterieFromAoa(options: {
     syncPayments: options.syncPayments !== false,
     confirmDuplicateKeys: options.confirmDuplicateKeys ?? [],
     autoConfirmDuplicates: options.autoConfirmDuplicates ?? false,
+    ignoreSoldAtRange: options.ignoreSoldAtRange ?? true,
     includePreview: options.includePreview ?? options.dryRun ?? false,
     maxPreviewRows: options.maxPreviewRows ?? 200,
   });
@@ -1564,7 +1562,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           throw new Error("Date de vente ou de voyage invalide.");
         }
 
-        if (soldAt < range.start || soldAt > range.end) {
+        if (!options.ignoreSoldAtRange && (soldAt < range.start || soldAt > range.end)) {
           summary.skippedOutsideRange += 1;
           if (includePreview) {
             const stored = pushPreviewRow(previewRows, {

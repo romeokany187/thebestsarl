@@ -9,14 +9,14 @@ import {
   resolveTicketCommissionOnSale,
 } from "@/lib/ticket-commission-resolve";
 import { recordAirlineDepositMovement, getAirlineDepositAccountByAirlineCode } from "@/lib/airline-deposit";
-import { CommissionCalculationStatus, CommissionMode } from "@prisma/client";
+import { CommissionCalculationStatus, CommissionMode, PaymentStatus, Prisma } from "@prisma/client";
 import { ensureAirlineCatalog } from "@/lib/airline-catalog";
-import { Prisma } from "@prisma/client";
 import { invoiceNumberFromChronology } from "@/lib/invoice";
 import { getTicketDepositDebitAmount } from "@/lib/ticket-pricing";
 import { canManageTicketRecord, canSellTickets } from "@/lib/assignment";
 import { writeActivityLog } from "@/lib/activity-log";
 import { ensureTicketNumberDuplicatesAllowed } from "@/lib/ticket-number-duplicates";
+import { scheduleRecouvrementAppSync } from "@/lib/google-sheets-recouvrement";
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
@@ -291,6 +291,15 @@ export async function POST(request: NextRequest) {
         invoiceNumber,
       } as Prisma.InputJsonValue,
     });
+
+    if (
+      ticket.paymentStatus === PaymentStatus.UNPAID
+      || ticket.paymentStatus === PaymentStatus.PARTIAL
+    ) {
+      scheduleRecouvrementAppSync({
+        reason: `ticket-create:${ticket.ticketNumber}:${ticket.paymentStatus}`,
+      });
+    }
 
     return NextResponse.json({
       data: ticket,

@@ -14,6 +14,7 @@ import { getTicketDepositDebitAmount } from "@/lib/ticket-pricing";
 import { canManageTicketRecord } from "@/lib/assignment";
 import { writeActivityLog } from "@/lib/activity-log";
 import { ensureTicketNumberDuplicatesAllowed } from "@/lib/ticket-number-duplicates";
+import { scheduleRecouvrementAppSync } from "@/lib/google-sheets-recouvrement";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -375,6 +376,10 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       } as Prisma.InputJsonValue,
     });
 
+    scheduleRecouvrementAppSync({
+      reason: `ticket-update:${updated.ticketNumber}:${updated.paymentStatus}`,
+    });
+
     return NextResponse.json({ data: updated });
   } catch (error) {
     console.error("PATCH /api/tickets/[id] failed", error);
@@ -485,6 +490,10 @@ export async function DELETE(_request: NextRequest, { params }: Params) {
         airlineName: existing.airline.name,
         amount: existing.amount,
       } as Prisma.InputJsonValue,
+    });
+
+    scheduleRecouvrementAppSync({
+      reason: `ticket-delete:${existing.ticketNumber}`,
     });
 
     return NextResponse.json({ success: true });

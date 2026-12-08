@@ -157,8 +157,11 @@ export async function syncBilletterieFromGoogleSheets(options?: {
       aoa,
       dryRun,
       syncPayments: true,
-      // Live Sheets : pas d'UI de confirmation → créer les PNR-1, PNR-2, …
+      // Live Sheets : tout prendre — aucune barrière date / doublon PNR.
       autoConfirmDuplicates: true,
+      ignoreSoldAtRange: true,
+      startDate: "2000-01-01",
+      endDate: "2099-12-31",
       includePreview: dryRun,
       maxPreviewRows: 120,
     });
