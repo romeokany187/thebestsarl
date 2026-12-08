@@ -48,6 +48,8 @@ export type TicketWorkbookImportOptions = {
   fileBuffer: Buffer;
   sheetName?: string;
   dryRun?: boolean;
+  /** Sheets live : créer automatiquement les PNR supplémentaires sans UI de confirmation. */
+  autoConfirmDuplicates?: boolean;
   defaultSellerEmail?: string;
   year: number;
   month?: number;
@@ -1114,6 +1116,7 @@ export async function importBilletterieFromAoa(options: {
   dryRun?: boolean;
   defaultSellerEmail?: string;
   confirmDuplicateKeys?: string[];
+  autoConfirmDuplicates?: boolean;
   syncPayments?: boolean;
   includePreview?: boolean;
   maxPreviewRows?: number;
@@ -1138,6 +1141,7 @@ export async function importBilletterieFromAoa(options: {
     replaceExistingPeriod: false,
     syncPayments: options.syncPayments !== false,
     confirmDuplicateKeys: options.confirmDuplicateKeys ?? [],
+    autoConfirmDuplicates: options.autoConfirmDuplicates ?? false,
     includePreview: options.includePreview ?? options.dryRun ?? false,
     maxPreviewRows: options.maxPreviewRows ?? 200,
   });
@@ -1655,7 +1659,14 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           )
           : pnrKey;
 
-        if (!matchedExisting && isExtraBeyondSystem && initialCount > 0 && !confirmDuplicateKeys.has(confirmKey)) {
+        const autoConfirmDuplicates = options.autoConfirmDuplicates === true;
+        if (
+          !matchedExisting
+          && isExtraBeyondSystem
+          && initialCount > 0
+          && !confirmDuplicateKeys.has(confirmKey)
+          && !autoConfirmDuplicates
+        ) {
           // Numérotation preview seule (ne bloque pas les créations confirmées du même run).
           needsConfirmPreviewReserved.add(proposedExtraPnr);
           summary.needsConfirm += 1;

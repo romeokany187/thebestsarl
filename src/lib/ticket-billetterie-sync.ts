@@ -448,7 +448,12 @@ export function pickExistingTicketForOccurrence(
   });
 
   scored.sort((a, b) => b.score - a.score || a.ticket.soldAt.getTime() - b.ticket.soldAt.getTime());
-  return scored[0]?.ticket ?? null;
+  const best = scored[0];
+  if (!best) return null;
+  // Score < 2 : même PNR mais aucun signal (nom / montant / date) → ne pas écraser un ancien dossier.
+  // L'import créera plutôt un billet supplémentaire (PNR-1, …) après confirmation / auto-confirm Sheets.
+  if (best.score < 2) return null;
+  return best.ticket;
 }
 
 export type TxClient = Prisma.TransactionClient;

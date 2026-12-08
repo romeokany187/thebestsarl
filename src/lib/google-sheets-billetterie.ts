@@ -157,6 +157,8 @@ export async function syncBilletterieFromGoogleSheets(options?: {
       aoa,
       dryRun,
       syncPayments: true,
+      // Live Sheets : pas d'UI de confirmation → créer les PNR-1, PNR-2, …
+      autoConfirmDuplicates: true,
       includePreview: dryRun,
       maxPreviewRows: 120,
     });
