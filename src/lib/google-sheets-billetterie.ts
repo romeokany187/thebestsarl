@@ -15,6 +15,13 @@ export type GoogleSheetsBilletterieSyncResult = {
   rowCount: number;
   dryRun: boolean;
   result: TicketWorkbookImportResult;
+  recouvrementApp?: {
+    spreadsheetId: string;
+    sheetName: string;
+    openCount: number;
+    updatedRows: number;
+    dryRun: boolean;
+  } | null;
 };
 
 let syncInFlight: Promise<GoogleSheetsBilletterieSyncResult> | null = null;
@@ -115,6 +122,7 @@ export async function syncBilletterieFromGoogleSheets(options?: {
       rowCount: 0,
       dryRun: options?.dryRun ?? false,
       skippedBecauseBusy: true,
+      recouvrementApp: null,
       result: {
         summary: {
           sheetsProcessed: 0,
@@ -173,6 +181,16 @@ export async function syncBilletterieFromGoogleSheets(options?: {
       }
     }
 
+    let recouvrementApp: GoogleSheetsBilletterieSyncResult["recouvrementApp"] = null;
+    if (!dryRun) {
+      try {
+        const { syncRecouvrementAppSheet } = await import("@/lib/google-sheets-recouvrement");
+        recouvrementApp = await syncRecouvrementAppSheet({ spreadsheetId });
+      } catch (error) {
+        console.error("syncRecouvrementAppSheet after billetterie failed", error);
+      }
+    }
+
     return {
       source: "GOOGLE_SHEETS" as const,
       spreadsheetId,
@@ -180,6 +198,7 @@ export async function syncBilletterieFromGoogleSheets(options?: {
       rowCount: Math.max(0, aoa.length - 1),
       dryRun,
       result,
+      recouvrementApp,
     };
   })();
 

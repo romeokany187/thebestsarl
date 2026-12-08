@@ -70,6 +70,7 @@ export async function POST(request: NextRequest) {
         summary: sync.result.summary,
         range: sync.result.range,
         needsConfirm: sync.result.needsConfirmRows?.length ?? sync.result.summary.needsConfirm,
+        recouvrementApp: sync.recouvrementApp ?? null,
       },
     });
   } catch (error) {
