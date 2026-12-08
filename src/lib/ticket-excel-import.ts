@@ -254,13 +254,16 @@ function pickValue(row: Row, headers: string[]) {
 
   for (const header of headers) {
     const normalizedHeader = normalizeHeader(header);
-    // Jetons trop courts ("date", "nom", "code") : pas de fuzzy includes.
+    // Jetons trop courts ("date", "nom", "code") : pas de fuzzy.
     if (normalizedHeader.length < 5) continue;
 
     const candidates: Array<{ key: string; value: unknown }> = [];
     for (const [key, value] of normalizedKeys.entries()) {
-      if (!cellHasValue(value) || key.length < 5) continue;
-      if (key.startsWith(normalizedHeader) || normalizedHeader.startsWith(key)) {
+      if (!cellHasValue(value) || key.length < normalizedHeader.length) continue;
+      // Uniquement key qui commence par l'alias (ex. montantpaye → montantpaye…).
+      // Jamais l'inverse : sinon « montant paye » matchait la colonne MONTANT
+      // et marquait à tort tous les billets PAYÉ.
+      if (key.startsWith(normalizedHeader)) {
         candidates.push({ key, value });
       }
     }
@@ -1480,7 +1483,7 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
       const sellerNamePreview = asString(pickValue(row, ["sellerName", "commercial", "vendeur", "agent", "nom de l agent", "nom de l'agent", "emeteur", "emetteur", "emeteur/bureau", "emetteur/bureau"]));
       const routePreview = asString(pickValue(row, ["route", "itineraire", "trajet", "from-to", "itineriaire", "itinerare"]));
       const amountPreview = asNumber(pickValue(row, ["amount", "prix", "montant", "ticket amount"]));
-      const excelPaymentAmountPreview = asNumber(pickValue(row, ["paiement", "montant paye", "montant paiement", "payment amount", "paid amount"]));
+      const excelPaymentAmountPreview = asNumber(pickValue(row, ["paiement", "montant paiement", "montant paye", "payment amount", "paid amount"]));
       const excelPaymentDatePreview = asDate(pickValue(row, ["date de paiement", "date paiement", "payment date", "paid at", "paidAt"]));
       const summaryMonthLabel = asString(pickValue(row, ["monthLabel", "mois", "month"])) ?? findMonthLabelInRow(row);
       const summaryMonthNumber = summaryMonthLabel ? monthFromSheetLabel(summaryMonthLabel) : null;
@@ -1601,7 +1604,8 @@ export async function importTicketWorkbookFromBuffer(options: TicketWorkbookImpo
           throw new Error("Montant billet invalide.");
         }
 
-        const paiementRaw = pickValue(row, ["paiement", "montant paye", "montant paiement", "payment amount", "paid amount"]);
+        // « paiement » exact en premier — ne jamais laisser « montant paye » retomber sur MONTANT.
+        const paiementRaw = pickValue(row, ["paiement", "montant paiement", "montantpaye", "payment amount", "paid amount", "montant paye"]);
         const statutPaiementRaw = pickValue(row, ["paymentStatus", "statut paiement", "statut", "etat paiement"]);
         const excelPaymentAmount = resolveBilletteriePaymentTarget({
           paiementRaw,
