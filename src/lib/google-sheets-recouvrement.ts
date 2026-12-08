@@ -160,6 +160,39 @@ export type RecouvrementAppSyncResult = {
   dryRun: boolean;
 };
 
+let recouvrementSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let recouvrementSyncInFlight: Promise<void> | null = null;
+
+/**
+ * Planifie un rebuild live de RECOUVREMENT_APP (debounce).
+ * Fire-and-forget : n'attend pas la fin pour répondre à l'API paiement.
+ */
+export function scheduleRecouvrementAppSync(options?: { delayMs?: number; reason?: string }) {
+  const config = getGoogleSheetsServiceAccountConfig();
+  if (!config.configured) return;
+
+  const delayMs = options?.delayMs ?? 1500;
+  if (recouvrementSyncTimer) clearTimeout(recouvrementSyncTimer);
+
+  recouvrementSyncTimer = setTimeout(() => {
+    recouvrementSyncTimer = null;
+    if (recouvrementSyncInFlight) return;
+
+    recouvrementSyncInFlight = syncRecouvrementAppSheet()
+      .then((result) => {
+        console.info(
+          `[RECOUVREMENT_APP] sync OK (${options?.reason ?? "schedule"}): ${result.openCount} ouverts`,
+        );
+      })
+      .catch((error) => {
+        console.error(`[RECOUVREMENT_APP] sync failed (${options?.reason ?? "schedule"})`, error);
+      })
+      .finally(() => {
+        recouvrementSyncInFlight = null;
+      });
+  }, delayMs);
+}
+
 /**
  * Pousse vers RECOUVREMENT_APP les billets NON PAYÉ / PARTIEL depuis l'app.
  * Les billets PAYÉ n'apparaissent pas (retirés au prochain sync).

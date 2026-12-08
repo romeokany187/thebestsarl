@@ -17,7 +17,6 @@ export function GoogleSheetsBilletteriePanel() {
   const [config, setConfig] = useState<SheetsConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [pushingRecouvrement, setPushingRecouvrement] = useState(false);
   const [status, setStatus] = useState<string>("");
   const [statusType, setStatusType] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [showScript, setShowScript] = useState(false);
@@ -77,48 +76,21 @@ export function GoogleSheetsBilletteriePanel() {
     setSyncing(false);
   }
 
-  async function pushRecouvrementApp(dryRun: boolean) {
-    setPushingRecouvrement(true);
-    setStatusType("loading");
-    setStatus(dryRun
-      ? "Simulation push RECOUVREMENT_APP…"
-      : "Push RECOUVREMENT_APP (impayés/partiels depuis l'app)…");
-
-    const response = await fetch("/api/tickets/import/google-sheets/recouvrement-sync", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dryRun }),
-    });
-    const body = await response.json().catch(() => null);
-    if (!response.ok) {
-      setStatusType("error");
-      setStatus(body?.error ?? "Push RECOUVREMENT_APP échoué.");
-      setPushingRecouvrement(false);
-      return;
-    }
-
-    setStatusType("success");
-    setStatus(
-      `${dryRun ? "Simulation" : "Push"} RECOUVREMENT_APP OK — `
-      + `${body?.data?.openCount ?? 0} billet(s) ouverts écrits (les PAYÉ sont retirés).`,
-    );
-    setPushingRecouvrement(false);
-  }
-
   return (
     <div className="grid gap-3 rounded-lg border border-black/10 p-3 text-sm dark:border-white/10">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold">Google Sheets live (BILLETTERIE)</h3>
           <p className="mt-0.5 text-xs text-black/60 dark:text-white/60">
-            BILLETTERIE → app (live). App → <span className="font-semibold">RECOUVREMENT_APP</span> (impayés/partiels ; les payés sont retirés).
-            Compte service en <span className="font-semibold">Éditeur</span> requis pour l&apos;écriture.
+            BILLETTERIE → app (live). App → <span className="font-semibold">RECOUVREMENT_APP</span> en live
+            (à chaque paiement / changement de statut ; les PAYÉ sont retirés). Compte service en{" "}
+            <span className="font-semibold">Éditeur</span> requis.
           </p>
         </div>
         <button
           type="button"
           onClick={() => void loadConfig()}
-          disabled={loading || syncing || pushingRecouvrement}
+          disabled={loading || syncing}
           className="rounded-md border border-black/15 px-3 py-1 text-xs font-medium disabled:opacity-60 dark:border-white/20"
         >
           Rafraîchir
@@ -135,7 +107,7 @@ export function GoogleSheetsBilletteriePanel() {
         </div>
       ) : null}
 
-      {statusType === "loading" || syncing || pushingRecouvrement ? (
+      {statusType === "loading" || syncing ? (
         <div className="flex items-center gap-3 rounded-md border border-sky-300/60 bg-sky-50 px-3 py-2 text-xs text-sky-950 dark:border-sky-500/40 dark:bg-sky-950/30 dark:text-sky-100">
           <span className="inline-block h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-sky-600 border-t-transparent" />
           <span>Traitement Sheets en cours — ne fermez pas la page.</span>
@@ -155,7 +127,7 @@ export function GoogleSheetsBilletteriePanel() {
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={!config?.configured || syncing || pushingRecouvrement}
+          disabled={!config?.configured || syncing}
           onClick={() => void runSync(true)}
           className="rounded-md border border-black/15 px-3 py-1.5 text-xs font-semibold disabled:opacity-60 dark:border-white/20"
         >
@@ -163,19 +135,11 @@ export function GoogleSheetsBilletteriePanel() {
         </button>
         <button
           type="button"
-          disabled={!config?.configured || syncing || pushingRecouvrement}
+          disabled={!config?.configured || syncing}
           onClick={() => void runSync(false)}
           className="rounded-md bg-black px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60 dark:bg-white dark:text-black"
         >
           Sync BILLETTERIE maintenant
-        </button>
-        <button
-          type="button"
-          disabled={!config?.configured || syncing || pushingRecouvrement}
-          onClick={() => void pushRecouvrementApp(false)}
-          className="rounded-md border border-emerald-600/40 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-900 disabled:opacity-60 dark:border-emerald-400/30 dark:bg-emerald-950/30 dark:text-emerald-100"
-        >
-          Pousser RECOUVREMENT_APP
         </button>
         <button
           type="button"

@@ -2,6 +2,7 @@ import { PaymentStatus, type Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { getTicketTotalAmount } from "@/lib/ticket-pricing";
 import { buildTicketReceivableBalance, type TicketSaleForBalance } from "@/lib/ticket-payment-balance";
+import { scheduleRecouvrementAppSync } from "@/lib/google-sheets-recouvrement";
 
 const BILLETTERIE_IMPORT_SOURCE = "BILLETTERIE_EXCEL";
 const BILLETTERIE_IMPORT_METHOD = "IMPORT_BILLETTERIE";
@@ -221,6 +222,10 @@ export async function syncTicketPaymentFromBilletterie(
       data: { paymentStatus: nextStatus },
     });
   }, { timeout: 30_000, maxWait: 10_000 });
+
+  scheduleRecouvrementAppSync({
+    reason: `billetterie-payment:${input.ticketNumber}:${nextStatus}`,
+  });
 
   return {
     action: "SYNC",

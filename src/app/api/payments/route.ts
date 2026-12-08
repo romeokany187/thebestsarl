@@ -8,6 +8,7 @@ import { isMailConfigured, sendMailBatch } from "@/lib/mail";
 import { getTicketTotalAmount } from "@/lib/ticket-pricing";
 import { writeActivityLog } from "@/lib/activity-log";
 import { hasRequiredModuleAccessLevel, type ModuleAccessLevel } from "@/lib/user-module-access";
+import { scheduleRecouvrementAppSync } from "@/lib/google-sheets-recouvrement";
 
 const cashOperationClient = (prisma as unknown as { cashOperation: any }).cashOperation;
 
@@ -318,6 +319,10 @@ export async function POST(request: NextRequest) {
       } as Prisma.InputJsonValue,
     });
 
+    scheduleRecouvrementAppSync({
+      reason: `payment-create:${result.ticket.ticketNumber}:${result.ticket.paymentStatus}`,
+    });
+
     return NextResponse.json({ data: result }, { status: 201 });
   } catch (error) {
     if (error instanceof Error) {
@@ -464,6 +469,10 @@ export async function PATCH(request: NextRequest) {
       } as Prisma.InputJsonValue,
     });
 
+    scheduleRecouvrementAppSync({
+      reason: `payment-update:${ticket.ticketNumber}:${nextStatus}`,
+    });
+
     return NextResponse.json({ data: updated }, { status: 200 });
   } catch (error) {
     if (error instanceof Error && error.message.startsWith("MISSING_ACCOUNTING_DAILY_RATE:")) {
@@ -550,6 +559,10 @@ export async function DELETE(request: NextRequest) {
         currency: existingPayment.currency ?? ticket.currency,
         reference: existingPayment.reference,
       } as Prisma.InputJsonValue,
+    });
+
+    scheduleRecouvrementAppSync({
+      reason: `payment-delete:${ticket.ticketNumber}:${nextStatus}`,
     });
 
     return NextResponse.json({ success: true }, { status: 200 });
