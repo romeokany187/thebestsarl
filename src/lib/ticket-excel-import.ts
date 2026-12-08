@@ -524,8 +524,15 @@ function capRangeEnd(end: Date) {
   return end < todayEnd ? end : todayEnd;
 }
 
-function finalizeRange(periodMode: ImportPeriodMode, start: Date, end: Date, anchorYear: number) {
-  const cappedEnd = capRangeEnd(end);
+function finalizeRange(
+  periodMode: ImportPeriodMode,
+  start: Date,
+  end: Date,
+  anchorYear: number,
+  options?: { ignoreSoldAtRange?: boolean },
+) {
+  // Sheets live : ne jamais rabattre la fin de période sur « aujourd'hui ».
+  const cappedEnd = options?.ignoreSoldAtRange ? end : capRangeEnd(end);
   if (cappedEnd < start) {
     throw new Error("La période cible ne peut pas être entièrement dans le futur.");
   }
@@ -538,8 +545,14 @@ function finalizeRange(periodMode: ImportPeriodMode, start: Date, end: Date, anc
   };
 }
 
-function buildRange(options: Pick<TicketWorkbookImportOptions, "periodMode" | "year" | "month" | "date" | "startDate" | "endDate">) {
+function buildRange(
+  options: Pick<
+    TicketWorkbookImportOptions,
+    "periodMode" | "year" | "month" | "date" | "startDate" | "endDate" | "ignoreSoldAtRange"
+  >,
+) {
   const periodMode = options.periodMode ?? "MONTH";
+  const rangeOpts = { ignoreSoldAtRange: options.ignoreSoldAtRange === true };
 
   if (periodMode === "DAY") {
     if (!options.date) {
@@ -547,7 +560,7 @@ function buildRange(options: Pick<TicketWorkbookImportOptions, "periodMode" | "y
     }
 
     const start = parseIsoDate(options.date);
-    return finalizeRange(periodMode, start, withUtcDayEnd(start), start.getUTCFullYear());
+    return finalizeRange(periodMode, start, withUtcDayEnd(start), start.getUTCFullYear(), rangeOpts);
   }
 
   if (periodMode === "YEAR") {
@@ -557,7 +570,7 @@ function buildRange(options: Pick<TicketWorkbookImportOptions, "periodMode" | "y
 
     const start = new Date(Date.UTC(options.year, 0, 1, 0, 0, 0, 0));
     const end = new Date(Date.UTC(options.year, 11, 31, 23, 59, 59, 999));
-    return finalizeRange(periodMode, start, end, options.year);
+    return finalizeRange(periodMode, start, end, options.year, rangeOpts);
   }
 
   if (periodMode === "CUSTOM") {
@@ -571,7 +584,7 @@ function buildRange(options: Pick<TicketWorkbookImportOptions, "periodMode" | "y
       throw new Error("La date de fin doit être supérieure ou égale à la date de début.");
     }
 
-    return finalizeRange(periodMode, start, end, start.getUTCFullYear());
+    return finalizeRange(periodMode, start, end, start.getUTCFullYear(), rangeOpts);
   }
 
   if (!options.year || options.year < 2000 || options.year > 2100) {
@@ -585,7 +598,7 @@ function buildRange(options: Pick<TicketWorkbookImportOptions, "periodMode" | "y
   const start = new Date(Date.UTC(options.year, options.month - 1, 1, 0, 0, 0, 0));
   const endOfMonth = new Date(Date.UTC(options.year, options.month, 0, 23, 59, 59, 999));
 
-  return finalizeRange(periodMode, start, endOfMonth, options.year);
+  return finalizeRange(periodMode, start, endOfMonth, options.year, rangeOpts);
 }
 
 function addReplacementDayWindow(
