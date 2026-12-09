@@ -105,6 +105,163 @@ export async function fetchBilletterieSheetAoa(options?: {
   return { spreadsheetId, sheetName, aoa };
 }
 
+function normalizePersonKey(value: string) {
+  return value
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function billetterieDedupKey(pnr: string, passengerName: string) {
+  return `${String(pnr).trim().toUpperCase()}|${normalizePersonKey(passengerName)}`;
+}
+
+function formatBilletterieMoney(amount: number) {
+  const fixed = Number(amount).toFixed(2).replace(".", ",");
+  return `$${fixed}`;
+}
+
+export type BilletterieAppendRow = {
+  issueDate: string;
+  flightDate: string;
+  passengerName: string;
+  compagnie: string;
+  route: string;
+  pnr: string;
+  agentId: string;
+  amountDue: number;
+};
+
+export type AppendTreatedToBilletterieResult = {
+  spreadsheetId: string;
+  sheetName: string;
+  extracted: number;
+  appended: number;
+  skippedExisting: number;
+  dryRun: boolean;
+};
+
+/**
+ * Ajoute des lignes extraites d'un rapport compagnie dans BILLETTERIE.
+ * Ne crée pas de TicketSale : le flux reste Sheets → sync app après complément (payant, émetteur…).
+ */
+export async function appendTreatedRowsToBilletterie(options: {
+  rows: BilletterieAppendRow[];
+  dryRun?: boolean;
+  spreadsheetId?: string;
+  sheetName?: string;
+}): Promise<AppendTreatedToBilletterieResult> {
+  const config = getGoogleSheetsServiceAccountConfig();
+  const spreadsheetId = (options.spreadsheetId ?? config.spreadsheetId).trim();
+  const sheetName = (options.sheetName ?? config.sheetName).trim() || "BILLETTERIE";
+  if (!spreadsheetId) {
+    throw new Error("GOOGLE_SHEETS_SPREADSHEET_ID manquant.");
+  }
+
+  const existing = await fetchBilletterieSheetAoa({ spreadsheetId, sheetName });
+  const header = (existing.aoa[0] ?? []).map((cell) => String(cell ?? "").trim());
+  if (!header.length) {
+    throw new Error(`En-tête BILLETTERIE introuvable dans « ${sheetName} ».`);
+  }
+
+  const existingKeys = new Set<string>();
+  for (const row of existing.aoa.slice(1)) {
+    const cells = Array.isArray(row) ? row : [];
+    const pnr = String(cells[6] ?? "").trim();
+    const name = String(cells[3] ?? "").trim();
+    if (!pnr || !name) continue;
+    existingKeys.add(billetterieDedupKey(pnr, name));
+  }
+
+  const toAppend: unknown[][] = [];
+  let skippedExisting = 0;
+  for (const row of options.rows) {
+    const pnr = String(row.pnr ?? "").trim().toUpperCase();
+    const name = String(row.passengerName ?? "").trim();
+    if (!pnr || !name || !(row.amountDue > 0)) continue;
+    const key = billetterieDedupKey(pnr, name);
+    if (existingKeys.has(key)) {
+      skippedExisting += 1;
+      continue;
+    }
+    existingKeys.add(key);
+    // Colonnes BILLETTERIE : A date paiement, B émission, C vol, D passager, E cie,
+    // F itinéraire, G PNR, H id agent, I nom agent, J payant, K montant, L paiement, M écart, N statut
+    toAppend.push([
+      "",
+      row.issueDate || "",
+      row.flightDate || "",
+      name,
+      row.compagnie || "CAA",
+      row.route || "",
+      pnr,
+      row.agentId || "",
+      "",
+      "",
+      formatBilletterieMoney(row.amountDue),
+      "",
+      "",
+      "",
+    ]);
+  }
+
+  if (options.dryRun) {
+    return {
+      spreadsheetId,
+      sheetName,
+      extracted: options.rows.length,
+      appended: toAppend.length,
+      skippedExisting,
+      dryRun: true,
+    };
+  }
+
+  if (toAppend.length === 0) {
+    return {
+      spreadsheetId,
+      sheetName,
+      extracted: options.rows.length,
+      appended: 0,
+      skippedExisting,
+      dryRun: false,
+    };
+  }
+
+  const accessToken = await getGoogleSheetsAccessToken();
+  const range = quoteSheetRange(sheetName, "A:N");
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      range,
+      majorDimension: "ROWS",
+      values: toAppend,
+    }),
+  });
+  const body = await response.json().catch(() => null) as {
+    updates?: { updatedRows?: number };
+    error?: { message?: string };
+  } | null;
+  if (!response.ok) {
+    throw new Error(body?.error?.message ?? `Append BILLETTERIE impossible (${response.status}).`);
+  }
+
+  return {
+    spreadsheetId,
+    sheetName,
+    extracted: options.rows.length,
+    appended: Number(body?.updates?.updatedRows ?? toAppend.length),
+    skippedExisting,
+    dryRun: false,
+  };
+}
+
 export async function syncBilletterieFromGoogleSheets(options?: {
   dryRun?: boolean;
   spreadsheetId?: string;

@@ -31,31 +31,62 @@ type TreatPreview = {
   message?: string;
 };
 
+type PushResult = {
+  ok: true;
+  filename: string;
+  source: string;
+  extracted: number;
+  appended: number;
+  skippedExisting: number;
+  sheetName: string;
+  nextStep?: string;
+  warnings?: string[];
+};
+
 function money(value: number) {
   return value.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function AirlineReportsTreatWorkspace() {
   const [file, setFile] = useState<File | null>(null);
-  const [busy, setBusy] = useState<"preview" | "download" | null>(null);
+  const [busy, setBusy] = useState<"preview" | "download" | "push" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<TreatPreview | null>(null);
+  const [pushResult, setPushResult] = useState<PushResult | null>(null);
 
   const fileLabel = useMemo(() => {
     if (!file) return null;
     return `${file.name} · ${(file.size / 1024).toFixed(1)} Ko`;
   }, [file]);
 
-  async function run(mode: "preview" | "download") {
+  async function run(mode: "preview" | "download" | "push") {
     if (!file) {
       setError("Choisissez d’abord un fichier CSV / Excel compagnie.");
       return;
     }
     setBusy(mode);
     setError(null);
+    if (mode === "push") setPushResult(null);
     try {
       const body = new FormData();
       body.set("file", file);
+
+      if (mode === "push") {
+        const response = await fetch("/api/sales/airline-reports/push-billetterie", {
+          method: "POST",
+          body,
+        });
+        const payload = await response.json().catch(() => null) as {
+          error?: string;
+          data?: PushResult;
+        } | null;
+        if (!response.ok || !payload?.data) {
+          throw new Error(payload?.error ?? `Échec envoi BILLETTERIE (${response.status}).`);
+        }
+        setPushResult(payload.data);
+        return;
+      }
+
       if (mode === "preview") body.set("preview", "1");
 
       const response = await fetch("/api/sales/airline-reports/treat", {
@@ -92,7 +123,7 @@ export function AirlineReportsTreatWorkspace() {
       }
       setPreview(payload.data);
     } catch (err) {
-      setPreview(null);
+      if (mode === "preview") setPreview(null);
       setError(err instanceof Error ? err.message : "Traitement impossible.");
     } finally {
       setBusy(null);
@@ -104,9 +135,8 @@ export function AirlineReportsTreatWorkspace() {
       <div>
         <h2 className="text-lg font-semibold">Traitement rapports compagnies</h2>
         <p className="mt-1 text-sm text-black/60 dark:text-white/60">
-          Importez un export ventes billets CAA (CSV/Excel). L’outil nettoie les VOID, regroupe les frais
-          par passager et extrait un CSV traité — sans écrire dans la base. Air Congo / Ethiopian :
-          aperçu du découpage dans cette première version.
+          Flux : fichier compagnie → extraction → <strong>BILLETTERIE</strong> (compléter payant / émetteur)
+          → sync live vers Ventes. Rien n’est créé directement dans les ventes pour éviter les collisions.
         </p>
       </div>
 
@@ -118,6 +148,7 @@ export function AirlineReportsTreatWorkspace() {
           onChange={(event) => {
             setFile(event.target.files?.[0] ?? null);
             setPreview(null);
+            setPushResult(null);
             setError(null);
           }}
           className="block w-full rounded-lg border border-black/15 bg-transparent px-3 py-2 file:mr-3 file:rounded-md file:border-0 file:bg-black file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-white dark:border-white/20 dark:file:bg-white dark:file:text-black"
@@ -130,7 +161,7 @@ export function AirlineReportsTreatWorkspace() {
           type="button"
           disabled={!file || busy !== null}
           onClick={() => void run("preview")}
-          className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-black"
+          className="rounded-lg border border-black/15 px-4 py-2 text-sm font-semibold disabled:opacity-50 dark:border-white/20"
         >
           {busy === "preview" ? "Analyse…" : "Aperçu"}
         </button>
@@ -140,7 +171,15 @@ export function AirlineReportsTreatWorkspace() {
           onClick={() => void run("download")}
           className="rounded-lg border border-black/15 px-4 py-2 text-sm font-semibold disabled:opacity-50 dark:border-white/20"
         >
-          {busy === "download" ? "Export…" : "Télécharger CSV traité"}
+          {busy === "download" ? "Export…" : "CSV traité"}
+        </button>
+        <button
+          type="button"
+          disabled={!file || busy !== null}
+          onClick={() => void run("push")}
+          className="rounded-lg bg-black px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 dark:bg-white dark:text-black"
+        >
+          {busy === "push" ? "Envoi Sheets…" : "Envoyer vers BILLETTERIE"}
         </button>
       </div>
 
@@ -148,6 +187,24 @@ export function AirlineReportsTreatWorkspace() {
         <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800 dark:bg-rose-950/40 dark:text-rose-200">
           {error}
         </p>
+      ) : null}
+
+      {pushResult ? (
+        <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-sm dark:border-emerald-900 dark:bg-emerald-950/30">
+          <p className="font-semibold text-emerald-900 dark:text-emerald-100">
+            BILLETTERIE mis à jour ({pushResult.sheetName})
+          </p>
+          <p>
+            Extraites : <strong>{pushResult.extracted}</strong>
+            {" · "}
+            Ajoutées : <strong>{pushResult.appended}</strong>
+            {" · "}
+            Déjà présentes (ignorées) : <strong>{pushResult.skippedExisting}</strong>
+          </p>
+          {pushResult.nextStep ? (
+            <p className="text-emerald-900/80 dark:text-emerald-100/80">{pushResult.nextStep}</p>
+          ) : null}
+        </div>
       ) : null}
 
       {preview ? (

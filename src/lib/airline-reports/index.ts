@@ -32,3 +32,7 @@ export {
   ethAirCongoPreviewStats,
 } from "@/lib/airline-reports/parse-eth-aircongo";
 export { parseCaaCsv } from "@/lib/airline-reports/parse-caa";
+export {
+  extractTreatedRowsForBilletterie,
+  type ExtractedBilletterieBatch,
+} from "@/lib/airline-reports/extract-for-billetterie";
