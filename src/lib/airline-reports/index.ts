@@ -34,5 +34,7 @@ export {
 export { parseCaaCsv } from "@/lib/airline-reports/parse-caa";
 export {
   extractTreatedRowsForBilletterie,
+  extractCombinedTreatedRowsForBilletterie,
   type ExtractedBilletterieBatch,
+  type BilletterieTreatedRow,
 } from "@/lib/airline-reports/extract-for-billetterie";
