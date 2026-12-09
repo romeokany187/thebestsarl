@@ -12,6 +12,7 @@ import { getTicketCommissionAmount, getTicketTotalAmount } from "@/lib/ticket-pr
 import { SalesHubTabs, type SalesHubView } from "@/components/sales-hub-tabs";
 import { TicketsStatsPanel } from "@/components/tickets-stats-panel";
 import { MbujimayiReconcileWorkspace } from "@/components/mbujimayi-reconcile-workspace";
+import { AirlineReportsTreatWorkspace } from "@/components/airline-reports-treat-workspace";
 
 export const dynamic = "force-dynamic";
 
@@ -114,13 +115,15 @@ export default async function SalesPage({
     ? "stats"
     : requestedView === "mbujimayi"
       ? "mbujimayi"
-      : requestedView === "list"
-        ? "list"
-        : requestedView === "sell" && canCreateTicketEarly
-          ? "sell"
-          : canCreateTicketEarly
+      : requestedView === "airline-reports"
+        ? "airline-reports"
+        : requestedView === "list"
+          ? "list"
+          : requestedView === "sell" && canCreateTicketEarly
             ? "sell"
-            : "list";
+            : canCreateTicketEarly
+              ? "sell"
+              : "list";
 
   if (activeView === "stats") {
     return (
@@ -138,6 +141,26 @@ export default async function SalesPage({
           }}
         />
         <TicketsStatsPanel searchParams={Promise.resolve(resolvedSearchParams)} />
+      </AppShell>
+    );
+  }
+
+  if (activeView === "airline-reports") {
+    return (
+      <AppShell role={role}>
+        <section className="mb-2">
+          <h1 className="text-2xl font-semibold">Billets & ventes</h1>
+        </section>
+        <SalesHubTabs
+          active="airline-reports"
+          showSellTab={canCreateTicketEarly}
+          searchParams={{
+            startDate: resolvedSearchParams.startDate,
+            endDate: resolvedSearchParams.endDate,
+            q: resolvedSearchParams.q,
+          }}
+        />
+        <AirlineReportsTreatWorkspace />
       </AppShell>
     );
   }
