@@ -175,7 +175,7 @@ export async function appendTreatedRowsToBilletterie(options: {
     existingKeys.add(billetterieDedupKey(pnr, name));
   }
 
-  const toAppend: unknown[][] = [];
+  const toAppend: BilletterieAppendRow[] = [];
   let skippedExisting = 0;
   for (const row of options.rows) {
     const pnr = String(row.pnr ?? "").trim().toUpperCase();
@@ -189,22 +189,12 @@ export async function appendTreatedRowsToBilletterie(options: {
     existingKeys.add(key);
     // Colonnes BILLETTERIE : A date paiement, B émission, C vol, D passager, E cie,
     // F itinéraire, G PNR, H id agent, I nom agent, J payant, K montant, L paiement, M écart, N statut
-    toAppend.push([
-      "",
-      row.issueDate || "",
-      row.flightDate || "",
-      name,
-      row.compagnie || "CAA",
-      row.route || "",
+    toAppend.push({
+      ...row,
+      passengerName: name,
+      compagnie: row.compagnie || "CAA",
       pnr,
-      row.agentId || "",
-      "",
-      "",
-      formatBilletterieMoney(row.amountDue),
-      "",
-      "",
-      "",
-    ]);
+    });
   }
 
   if (options.dryRun) {
@@ -229,9 +219,54 @@ export async function appendTreatedRowsToBilletterie(options: {
     };
   }
 
+  let lastIssueDateRow = 1;
+  for (let index = 1; index < existing.aoa.length; index += 1) {
+    if (String(existing.aoa[index]?.[1] ?? "").trim()) {
+      lastIssueDateRow = index + 1;
+    }
+  }
+
+  const columns = [
+    { column: "B", values: toAppend.map((row) => row.issueDate) },
+    { column: "C", values: toAppend.map((row) => row.flightDate) },
+    { column: "D", values: toAppend.map((row) => row.passengerName) },
+    { column: "E", values: toAppend.map((row) => row.compagnie) },
+    { column: "F", values: toAppend.map((row) => row.route) },
+    { column: "G", values: toAppend.map((row) => row.pnr) },
+    { column: "H", values: toAppend.map((row) => row.agentId) },
+    { column: "K", values: toAppend.map((row) => formatBilletterieMoney(row.amountDue)) },
+  ];
+  const updates = columns.flatMap(({ column, values }) => {
+    const ranges: Array<{ range: string; values: string[][] }> = [];
+    let startIndex: number | null = null;
+    let rangeValues: string[][] = [];
+
+    const finishRange = () => {
+      if (startIndex === null) return;
+      const firstRow = lastIssueDateRow + startIndex + 1;
+      const lastRow = firstRow + rangeValues.length - 1;
+      ranges.push({
+        range: quoteSheetRange(sheetName, `${column}${firstRow}:${column}${lastRow}`),
+        values: rangeValues,
+      });
+      startIndex = null;
+      rangeValues = [];
+    };
+
+    values.forEach((value, index) => {
+      if (!String(value ?? "").trim()) {
+        finishRange();
+        return;
+      }
+      if (startIndex === null) startIndex = index;
+      rangeValues.push([value]);
+    });
+    finishRange();
+    return ranges;
+  });
+
   const accessToken = await getGoogleSheetsAccessToken();
-  const range = quoteSheetRange(sheetName, "A:N");
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`;
   const response = await fetch(url, {
     method: "POST",
     headers: {
@@ -239,24 +274,22 @@ export async function appendTreatedRowsToBilletterie(options: {
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      range,
-      majorDimension: "ROWS",
-      values: toAppend,
+      valueInputOption: "USER_ENTERED",
+      data: updates,
     }),
   });
   const body = await response.json().catch(() => null) as {
-    updates?: { updatedRows?: number };
     error?: { message?: string };
   } | null;
   if (!response.ok) {
-    throw new Error(body?.error?.message ?? `Append BILLETTERIE impossible (${response.status}).`);
+    throw new Error(body?.error?.message ?? `Écriture BILLETTERIE impossible (${response.status}).`);
   }
 
   return {
     spreadsheetId,
     sheetName,
     extracted: options.rows.length,
-    appended: Number(body?.updates?.updatedRows ?? toAppend.length),
+    appended: toAppend.length,
     skippedExisting,
     dryRun: false,
   };
