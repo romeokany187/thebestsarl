@@ -118,11 +118,6 @@ function billetterieDedupKey(pnr: string, passengerName: string) {
   return `${String(pnr).trim().toUpperCase()}|${normalizePersonKey(passengerName)}`;
 }
 
-function formatBilletterieMoney(amount: number) {
-  const fixed = Number(amount).toFixed(2).replace(".", ",");
-  return `$${fixed}`;
-}
-
 export type BilletterieAppendRow = {
   issueDate: string;
   flightDate: string;
@@ -234,12 +229,12 @@ export async function appendTreatedRowsToBilletterie(options: {
     { column: "F", values: toAppend.map((row) => row.route) },
     { column: "G", values: toAppend.map((row) => row.pnr) },
     { column: "H", values: toAppend.map((row) => row.agentId) },
-    { column: "K", values: toAppend.map((row) => formatBilletterieMoney(row.amountDue)) },
+    { column: "K", values: toAppend.map((row) => row.amountDue) },
   ];
   const updates = columns.flatMap(({ column, values }) => {
-    const ranges: Array<{ range: string; values: string[][] }> = [];
+    const ranges: Array<{ range: string; values: Array<Array<string | number>> }> = [];
     let startIndex: number | null = null;
-    let rangeValues: string[][] = [];
+    let rangeValues: Array<Array<string | number>> = [];
 
     const finishRange = () => {
       if (startIndex === null) return;
